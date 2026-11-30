@@ -1337,7 +1337,7 @@ export class MbrFlashcardDeckElement extends LitElement {
       <div class="mbr-fc-history-panel" role="region" aria-label="Review history">
         ${state
           ? html`<p>
-              ${stateName(state)} · due ${state.due.toLocaleString(undefined, {
+              ${stateName(state)} · due ${state.dueAt.toLocaleString(undefined, {
                 dateStyle: 'medium',
                 timeStyle: 'short',
               })}
