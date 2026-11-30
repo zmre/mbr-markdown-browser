@@ -85,6 +85,55 @@ async fn test_build_creates_html_for_markdown() {
     assert!(html.contains("This is a test."));
 }
 
+/// `.markdown` notes are built by default, at the same trailing-slash URL a
+/// `.md` note gets, and link to each other through it.
+#[tokio::test]
+async fn test_build_renders_markdown_extension_notes() {
+    let repo = TestRepo::new();
+    repo.create_markdown(
+        "notes/guide.markdown",
+        "# Guide\n\nSee [the other](other.markdown).\n",
+    );
+    repo.create_markdown("notes/other.markdown", "# Other\n");
+
+    let output = build_site(&repo).await;
+
+    let html = fs::read_to_string(output.join("notes/guide/index.html")).unwrap();
+    assert!(html.contains("<h1 id=\"guide\">Guide</h1>"), "{html}");
+    assert!(html.contains("href=\"../other/\""), "{html}");
+    assert!(output.join("notes/other/index.html").exists());
+    assert!(
+        !output.join("notes/guide.markdown").exists(),
+        "a note is a page, not a copied asset"
+    );
+}
+
+/// `foo.md` and `foo.markdown` share `/foo/`: the build writes the `.md` one
+/// (the first configured extension, which the server serves too), and
+/// `site.json` lists one page for the URL.
+#[tokio::test]
+async fn test_build_same_url_siblings_prefer_md() {
+    let repo = TestRepo::new();
+    repo.create_markdown("foo.md", "# From md\n");
+    repo.create_markdown("foo.markdown", "# From markdown\n");
+
+    let output = build_site(&repo).await;
+
+    let html = fs::read_to_string(output.join("foo/index.html")).unwrap();
+    assert!(html.contains("From md"), "{html}");
+    assert!(!html.contains("From markdown"), "{html}");
+    let site: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(output.join(".mbr/site.json")).unwrap()).unwrap();
+    let foo_pages: Vec<&serde_json::Value> = site["markdown_files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|file| file["url_path"] == "/foo/")
+        .collect();
+    assert_eq!(foo_pages.len(), 1, "{foo_pages:?}");
+    assert_eq!(foo_pages[0]["raw_path"], "foo.md");
+}
+
 #[tokio::test]
 async fn test_build_embeds_bare_giphy_url_without_network() {
     // Regression: no-network embeds (Giphy) must render in static builds even at

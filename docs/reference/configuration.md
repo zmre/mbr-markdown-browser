@@ -135,8 +135,8 @@ tasks_ignore_globs = [
 
 | Option | Type | Default | Description |
 |--------|------|---------|-------------|
-| `markdown_extensions` | array | `["md"]` | File extensions treated as markdown |
-| `index_file` | string | `"index.md"` | Default file for directories |
+| `markdown_extensions` | array | `["md", "markdown"]` | File extensions treated as markdown. A note is served at its name without the extension (`guide.markdown` → `/guide/`). The order is the precedence when two notes differ only in extension: `foo.md` and `foo.markdown` would both be `/foo/`, so only the first listed (`foo.md` by default) is indexed and served, and the other is skipped with a warning in the log. Setting it replaces the list, so `["md"]` stops indexing `.markdown` files |
+| `index_file` | string | `"index.md"` | Default file for directories. Only this exact name is a folder's index: with the default, `index.markdown` is an ordinary note at `…/index/` |
 | `raw_html` | string | `"passthrough"` | What happens to HTML written in a note: `passthrough` (verbatim), `sanitize` (formatting kept; scripts, handlers, `style`, frames, forms and script URLs removed) or `escape` (shown as text). Applies to the server, GUI, static builds, `mbr -o` and QuickLook. See [Raw HTML](../markdown/#raw-html). `MBR_RAW_HTML=sanitize` |
 | `static_folder` | string | `"static"` | Folder for static file overlay. Must stay inside the markdown root, or land under a directory at most two levels above it (`../static`, `../../static`); values reaching further — or into `$HOME` or `/`, or onto a directory that contains the root — are rejected at startup, as are absolute paths from a config file. See [Static Folder](#static-folder) |
 

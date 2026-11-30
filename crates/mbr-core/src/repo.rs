@@ -1369,6 +1369,15 @@ impl Repo {
 
         let mut markdown: Vec<(PathBuf, VaultPath, MarkdownInfo)> = Vec::new();
         let mut other: Vec<(PathBuf, OtherFileInfo)> = Vec::new();
+        // `foo.markdown` beside `foo.md`: one URL, so only the first configured
+        // extension is indexed, as only it is served.
+        let shadowed = shadowed_markdown_names(
+            entries
+                .iter()
+                .filter(|entry| !entry.is_dir())
+                .filter_map(|entry| entry.path.file_name()),
+            &self.markdown_extensions,
+        );
 
         for entry in entries {
             // The key is the path the old walk produced: the canonical folder
@@ -1414,8 +1423,17 @@ impl Repo {
                     self.static_folder
                 );
             } else if is_markdown_extension(extension, &self.markdown_extensions) {
-                // Process markdown file
+                // Process markdown file. Stamped even when shadowed, so a
+                // change-tracking diff does not report it as new every time.
                 self.record_stamp(&key, &entry);
+                if let Some(winner) = entry.path.file_name().and_then(|name| shadowed.get(name)) {
+                    tracing::warn!(
+                        "Ignoring {}: {winner} in the same folder is served at the same URL \
+                         and takes precedence (markdown_extensions order)",
+                        key.display()
+                    );
+                    continue;
+                }
                 if let Some((created, modified)) = entry.epoch_secs() {
                     let url = build_markdown_url_path(&key, &self.canonical_root, &self.index_file);
                     let mdfile = MarkdownInfo {
@@ -1938,7 +1956,8 @@ impl Repo {
         match entry {
             Some(entry)
                 if self.markdown_files.pin().contains_key(key)
-                    || self.other_files.pin().contains_key(key) =>
+                    || self.other_files.pin().contains_key(key)
+                    || self.shadowing_sibling(key).is_some() =>
             {
                 stamps
                     .pin()
@@ -1947,6 +1966,71 @@ impl Repo {
             _ => {
                 stamps.pin().remove(key);
             }
+        }
+    }
+
+    /// The sibling with a higher-precedence markdown extension (see
+    /// [`markdown_extension_rank`]) that exists beside the markdown file
+    /// behind `key` and so takes its URL. `None` for the first configured
+    /// extension, which costs no I/O.
+    fn shadowing_sibling(&self, key: &Path) -> Option<PathBuf> {
+        let rank = markdown_extension_rank(
+            key.extension().and_then(|x| x.to_str())?,
+            &self.markdown_extensions,
+        )?;
+        self.markdown_extensions[..rank]
+            .iter()
+            .filter_map(|ext| markdown_sibling(key, ext))
+            .find(|sibling| self.is_file_on_disk(sibling))
+    }
+
+    /// Whether the file behind an index key exists (one `stat`).
+    fn is_file_on_disk(&self, key: &Path) -> bool {
+        self.locate(key)
+            .is_some_and(|(vault, path)| vault.is_file(&path))
+    }
+
+    /// Keeps one note per URL across surgical updates, the way the scan does
+    /// (`shadowed_markdown_names`): a markdown file that appears beside a
+    /// lower-precedence sibling takes its place, and one that goes away hands
+    /// its URL to the next sibling still on disk.
+    fn settle_markdown_siblings(&self, key: &Path, event: &crate::change_event::ChangeEventType) {
+        let Some(rank) = key
+            .extension()
+            .and_then(|x| x.to_str())
+            .and_then(|ext| markdown_extension_rank(ext, &self.markdown_extensions))
+        else {
+            return;
+        };
+        let lower = || {
+            self.markdown_extensions[rank + 1..]
+                .iter()
+                .filter_map(|ext| markdown_sibling(key, ext))
+        };
+        match event {
+            crate::change_event::ChangeEventType::Created => {
+                for sibling in lower() {
+                    if self.markdown_files.pin().remove(&sibling).is_some() {
+                        tracing::warn!(
+                            "Ignoring {}: {} is served at the same URL and takes precedence \
+                             (markdown_extensions order)",
+                            sibling.display(),
+                            key.display()
+                        );
+                    }
+                }
+            }
+            crate::change_event::ChangeEventType::Deleted => {
+                if self.shadowing_sibling(key).is_none()
+                    && let Some(next) = lower().find(|sibling| self.is_file_on_disk(sibling))
+                {
+                    self.invalidate_file_entry(
+                        &next,
+                        &crate::change_event::ChangeEventType::Created,
+                    );
+                }
+            }
+            _ => {}
         }
     }
 
@@ -1964,6 +2048,39 @@ impl Repo {
             return;
         }
 
+        if is_markdown && self.markdown_extensions.len() > 1 {
+            // A note shadowed by a sibling with the same URL is not indexed
+            // (and leaves the index if it was).
+            if matches!(
+                event,
+                crate::change_event::ChangeEventType::Created
+                    | crate::change_event::ChangeEventType::Modified
+            ) && let Some(winner) = self.shadowing_sibling(abs_path)
+            {
+                if self.markdown_files.pin().remove(abs_path).is_some()
+                    || matches!(event, crate::change_event::ChangeEventType::Created)
+                {
+                    tracing::warn!(
+                        "Ignoring {}: {} is served at the same URL and takes precedence \
+                         (markdown_extensions order)",
+                        abs_path.display(),
+                        winner.display()
+                    );
+                }
+                return;
+            }
+            self.index_file_change(abs_path, event);
+            self.settle_markdown_siblings(abs_path, event);
+            return;
+        }
+        self.index_file_change(abs_path, event);
+    }
+
+    /// The index update for one changed file, collisions aside
+    /// ([`Self::invalidate_file_entry`] handles those).
+    fn index_file_change(&self, abs_path: &Path, event: &crate::change_event::ChangeEventType) {
+        let extension = abs_path.extension().and_then(|x| x.to_str()).unwrap_or("");
+        let is_markdown = is_markdown_extension(extension, &self.markdown_extensions);
         match event {
             // A configuration reload, not a file change: nothing to index.
             crate::change_event::ChangeEventType::Reloaded => {}
@@ -2446,6 +2563,73 @@ pub fn build_static_url_path(path: &Path, root_dir: &Path, static_folder: &str) 
 /// Checks if a file has a markdown extension.
 pub fn is_markdown_extension(extension: &str, markdown_extensions: &[String]) -> bool {
     markdown_extensions.iter().any(|x| x.as_str() == extension)
+}
+
+/// The precedence of a markdown extension: its position in
+/// `markdown_extensions`, `0` winning. `None` for any other extension.
+///
+/// Two notes that differ only in their markdown extension (`foo.md`,
+/// `foo.markdown`) are served at the same URL (`/foo/`). The resolver tries the
+/// extensions in configured order, so the first one is what a request gets;
+/// the scan, the surgical index updates and the static build follow the same
+/// order through this rank, so the index never lists a page the server does
+/// not serve.
+pub fn markdown_extension_rank(extension: &str, markdown_extensions: &[String]) -> Option<usize> {
+    markdown_extensions
+        .iter()
+        .position(|x| x.as_str() == extension)
+}
+
+/// The markdown files among one folder's file `names` that a sibling with a
+/// higher-precedence extension (see [`markdown_extension_rank`]) shadows,
+/// each mapped to the name that takes its URL.
+///
+/// Cheap when nothing can collide: with fewer than two configured extensions
+/// it returns at once, and a folder whose markdown names all use the first
+/// one costs a pass of extension comparisons and no map.
+pub fn shadowed_markdown_names<'a>(
+    names: impl IntoIterator<Item = &'a str>,
+    markdown_extensions: &[String],
+) -> std::collections::HashMap<String, String> {
+    let mut shadowed = std::collections::HashMap::new();
+    if markdown_extensions.len() < 2 {
+        return shadowed;
+    }
+    let ranked: Vec<(&str, usize, &str)> = names
+        .into_iter()
+        .filter_map(|name| {
+            let (stem, ext) = name.rsplit_once('.')?;
+            markdown_extension_rank(ext, markdown_extensions).map(|rank| (stem, rank, name))
+        })
+        .collect();
+    if ranked.iter().all(|&(_, rank, _)| rank == 0) {
+        return shadowed;
+    }
+    let mut best: std::collections::HashMap<&str, (usize, &str)> = std::collections::HashMap::new();
+    for &(stem, rank, name) in &ranked {
+        best.entry(stem)
+            .and_modify(|winner| {
+                if rank < winner.0 {
+                    *winner = (rank, name);
+                }
+            })
+            .or_insert((rank, name));
+    }
+    for (stem, rank, name) in ranked {
+        if let Some(&(best_rank, winner)) = best.get(stem)
+            && rank > best_rank
+        {
+            shadowed.insert(name.to_string(), winner.to_string());
+        }
+    }
+    shadowed
+}
+
+/// `key` with its markdown extension replaced by `extension`: the sibling
+/// that would be served at the same URL.
+fn markdown_sibling(key: &Path, extension: &str) -> Option<PathBuf> {
+    let stem = key.file_stem()?.to_str()?;
+    Some(key.with_file_name(format!("{stem}.{extension}")))
 }
 
 /// Parses a comma-separated string of tag values into individual tags.
@@ -4346,6 +4530,180 @@ mod tests {
     fn sorted(mut values: Vec<String>) -> Vec<String> {
         values.sort();
         values
+    }
+
+    // ==================== .markdown and same-URL siblings ====================
+
+    /// A repository with the default `markdown_extensions` (`md`, `markdown`).
+    fn default_extensions_repo(root: &Path) -> Repo {
+        Repo::init(
+            root.to_path_buf(),
+            "static".to_string(),
+            &crate::Config::default().markdown_extensions,
+            &[],
+            &[],
+            "index.md".to_string(),
+            &[],
+            &[],
+        )
+    }
+
+    /// The indexed markdown notes as `(raw_path, url_path)`, sorted.
+    fn indexed_notes(repo: &Repo) -> Vec<(String, String)> {
+        let mut notes: Vec<(String, String)> = repo
+            .markdown_files
+            .pin()
+            .iter()
+            .map(|(_, info)| {
+                (
+                    crate::url_path::path_to_url(&info.raw_path),
+                    info.url_path.clone(),
+                )
+            })
+            .collect();
+        notes.sort();
+        notes
+    }
+
+    #[test]
+    fn test_markdown_extension_rank_follows_configured_order() {
+        let exts = crate::Config::default().markdown_extensions;
+        assert_eq!(markdown_extension_rank("md", &exts), Some(0));
+        assert_eq!(markdown_extension_rank("markdown", &exts), Some(1));
+        assert_eq!(markdown_extension_rank("txt", &exts), None);
+    }
+
+    #[test]
+    fn test_shadowed_markdown_names() {
+        let exts = crate::Config::default().markdown_extensions;
+        let shadowed = shadowed_markdown_names(
+            [
+                "a.md",
+                "a.markdown",
+                "b.markdown",
+                "c.md",
+                "a.b.markdown",
+                "a.png",
+            ],
+            &exts,
+        );
+        assert_eq!(
+            shadowed,
+            std::collections::HashMap::from([("a.markdown".to_string(), "a.md".to_string())])
+        );
+        // Only `.md`: nothing can collide.
+        assert!(shadowed_markdown_names(["a.md", "a.markdown"], &["md".to_string()]).is_empty());
+        // The configured order decides, not the extension.
+        let reversed = ["markdown".to_string(), "md".to_string()];
+        assert_eq!(
+            shadowed_markdown_names(["a.md", "a.markdown"], &reversed),
+            std::collections::HashMap::from([("a.md".to_string(), "a.markdown".to_string())])
+        );
+    }
+
+    /// `.markdown` notes are indexed by default, at extension-less URLs.
+    #[test]
+    fn test_scan_indexes_markdown_extension_by_default() {
+        let tmp = visible_tempdir();
+        let root = tmp.path().canonicalize().unwrap();
+        std::fs::create_dir_all(root.join("docs")).unwrap();
+        std::fs::write(root.join("notes.markdown"), "# Notes\n").unwrap();
+        std::fs::write(root.join("docs/guide.markdown"), "# Guide\n").unwrap();
+        let repo = default_extensions_repo(&root);
+        repo.scan_all().unwrap();
+
+        assert_eq!(
+            indexed_notes(&repo),
+            [
+                (
+                    "docs/guide.markdown".to_string(),
+                    "/docs/guide/".to_string()
+                ),
+                ("notes.markdown".to_string(), "/notes/".to_string()),
+            ]
+        );
+        assert!(repo.other_files.pin().is_empty(), "not static files");
+    }
+
+    /// `foo.md` and `foo.markdown` share `/foo/`: the scan indexes only the
+    /// first configured extension, which is also what the resolver serves.
+    #[test]
+    fn test_scan_keeps_one_note_per_url() {
+        let tmp = visible_tempdir();
+        let root = tmp.path().canonicalize().unwrap();
+        std::fs::write(root.join("foo.md"), "# From md\n").unwrap();
+        std::fs::write(root.join("foo.markdown"), "# From markdown\n").unwrap();
+        std::fs::write(root.join("bar.markdown"), "# Bar\n").unwrap();
+        let repo = default_extensions_repo(&root);
+        repo.scan_all().unwrap();
+
+        assert_eq!(
+            indexed_notes(&repo),
+            [
+                ("bar.markdown".to_string(), "/bar/".to_string()),
+                ("foo.md".to_string(), "/foo/".to_string()),
+            ]
+        );
+        assert!(repo.other_files.pin().is_empty());
+    }
+
+    /// Surgical updates keep the scan's rule: a `.md` that appears takes the
+    /// URL from its `.markdown` sibling, a `.markdown` that appears beside a
+    /// `.md` stays out, and deleting the `.md` hands the URL back.
+    #[test]
+    fn test_surgical_updates_keep_one_note_per_url() {
+        use crate::change_event::ChangeEventType;
+        let tmp = visible_tempdir();
+        let root = tmp.path().canonicalize().unwrap();
+        std::fs::write(root.join("foo.markdown"), "# From markdown\n").unwrap();
+        let repo = default_extensions_repo(&root);
+        repo.scan_all().unwrap();
+        let only = |name: &str| vec![(name.to_string(), "/foo/".to_string())];
+        assert_eq!(indexed_notes(&repo), only("foo.markdown"));
+
+        std::fs::write(root.join("foo.md"), "# From md\n").unwrap();
+        repo.invalidate_file(&root.join("foo.md"), &ChangeEventType::Created);
+        assert_eq!(indexed_notes(&repo), only("foo.md"));
+
+        // An edit to the shadowed file does not bring it back.
+        std::fs::write(root.join("foo.markdown"), "# Edited\n").unwrap();
+        repo.invalidate_file(&root.join("foo.markdown"), &ChangeEventType::Modified);
+        assert_eq!(indexed_notes(&repo), only("foo.md"));
+
+        std::fs::remove_file(root.join("foo.md")).unwrap();
+        repo.invalidate_file(&root.join("foo.md"), &ChangeEventType::Deleted);
+        assert_eq!(indexed_notes(&repo), only("foo.markdown"));
+
+        // Deleting the shadowed one leaves the winner alone.
+        std::fs::write(root.join("foo.md"), "# From md\n").unwrap();
+        repo.invalidate_file(&root.join("foo.md"), &ChangeEventType::Created);
+        std::fs::remove_file(root.join("foo.markdown")).unwrap();
+        repo.invalidate_file(&root.join("foo.markdown"), &ChangeEventType::Deleted);
+        assert_eq!(indexed_notes(&repo), only("foo.md"));
+    }
+
+    /// A shadowed file is stamped like any listed file, so a change-tracking
+    /// diff does not report it as new on every refresh.
+    #[test]
+    fn test_shadowed_note_does_not_show_up_in_every_diff() {
+        use crate::vault::MemVault;
+        let vault = MemVault::new();
+        vault.insert_file("foo.md", "# md");
+        vault.insert_file("foo.markdown", "# markdown");
+        let repo = Repo::init_with_vault(
+            Arc::new(vault),
+            "static".to_string(),
+            &crate::Config::default().markdown_extensions,
+            &[],
+            &[],
+            "index.md".to_string(),
+            &[],
+            &[],
+        )
+        .with_change_tracking();
+        repo.scan_all().unwrap();
+        assert_eq!(repo.markdown_files.pin().len(), 1);
+        assert!(repo.diff_vault().is_empty());
     }
 }
 

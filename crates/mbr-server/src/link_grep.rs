@@ -335,6 +335,27 @@ pub(crate) fn add_pattern_variants(patterns: &mut HashSet<String>, base: &str) {
     patterns.insert(format!("{}#", normalized));
 }
 
+/// An optional markdown extension as a regex group — `(?:\.(?:markdown|md))?`
+/// for the default list — so a link written `guide.markdown` matches like
+/// `guide.md`. Longest first, so `.mdx` is never read as `.md` + `x`.
+pub(crate) fn optional_markdown_extension(markdown_extensions: &[String]) -> String {
+    let mut extensions: Vec<&str> = markdown_extensions
+        .iter()
+        .map(String::as_str)
+        .filter(|ext| !ext.is_empty())
+        .collect();
+    if extensions.is_empty() {
+        return String::new();
+    }
+    extensions.sort_by_key(|ext| std::cmp::Reverse(ext.len()));
+    let alternation = extensions
+        .iter()
+        .map(|ext| regex::escape(ext))
+        .collect::<Vec<_>>()
+        .join("|");
+    format!(r"(?:\.(?:{alternation}))?")
+}
+
 /// Builds a mapping from folder paths to their Aho-Corasick search patterns.
 ///
 /// # Arguments
@@ -359,7 +380,7 @@ fn build_folder_patterns(
 /// Builds a regex pattern that matches any of the given patterns in markdown link syntax.
 ///
 /// Creates a pattern like: `\[([^\]]*)\]\((pattern1|pattern2|...)(?:#([^)]*))?\)`
-fn build_extraction_regex(patterns: &[String]) -> Option<Regex> {
+fn build_extraction_regex(patterns: &[String], markdown_extensions: &[String]) -> Option<Regex> {
     if patterns.is_empty() {
         return None;
     }
@@ -383,8 +404,9 @@ fn build_extraction_regex(patterns: &[String]) -> Option<Regex> {
 
     // Build regex for inline markdown links: [text](url) or [text](url#anchor)
     let pattern = format!(
-        r#"\[([^\]]*)\]\((?:{})(?:\.md)?(?:/)?(?:#([^)]*))?\)"#,
-        pattern_alternation
+        r#"\[([^\]]*)\]\((?:{}){}(?:/)?(?:#([^)]*))?\)"#,
+        pattern_alternation,
+        optional_markdown_extension(markdown_extensions)
     );
 
     Regex::new(&pattern).ok()
@@ -395,7 +417,11 @@ fn build_extraction_regex(patterns: &[String]) -> Option<Regex> {
 /// `names` holds the target's bare wiki names (title, aliases, filename stem).
 /// They are alternatives here — and in the Aho-Corasick gate — but deliberately
 /// nowhere else: `[text](Some Title)` is not a link to the target.
-fn build_wiki_extraction_regex(patterns: &[String], names: &[String]) -> Option<Regex> {
+fn build_wiki_extraction_regex(
+    patterns: &[String],
+    names: &[String],
+    markdown_extensions: &[String],
+) -> Option<Regex> {
     if patterns.is_empty() && names.is_empty() {
         return None;
     }
@@ -419,15 +445,19 @@ fn build_wiki_extraction_regex(patterns: &[String], names: &[String]) -> Option<
     // Build regex for wiki-style links: [[target]], [[target|text]], [[target#anchor]]
     // Case insensitive
     let pattern = format!(
-        r#"(?i)\[\[(?:{})(?:\.md)?(?:/)?(?:#([^\]|]*))?(?:\|([^\]]*))?\]\]"#,
-        pattern_alternation
+        r#"(?i)\[\[(?:{}){}(?:/)?(?:#([^\]|]*))?(?:\|([^\]]*))?\]\]"#,
+        pattern_alternation,
+        optional_markdown_extension(markdown_extensions)
     );
 
     Regex::new(&pattern).ok()
 }
 
 /// Builds a regex pattern for reference-style links.
-fn build_ref_extraction_regex(patterns: &[String]) -> Option<Regex> {
+fn build_ref_extraction_regex(
+    patterns: &[String],
+    markdown_extensions: &[String],
+) -> Option<Regex> {
     if patterns.is_empty() {
         return None;
     }
@@ -448,8 +478,9 @@ fn build_ref_extraction_regex(patterns: &[String]) -> Option<Regex> {
 
     // Build regex for reference-style link definitions: [ref]: url
     let pattern = format!(
-        r#"\[([^\]]+)\]:\s*(?:{})(?:\.md)?(?:/)?(?:#\S*)?"#,
-        pattern_alternation
+        r#"\[([^\]]+)\]:\s*(?:{}){}(?:/)?(?:#\S*)?"#,
+        pattern_alternation,
+        optional_markdown_extension(markdown_extensions)
     );
 
     Regex::new(&pattern).ok()
@@ -573,12 +604,18 @@ pub fn find_inbound_links(
     let mut folder_ref_regexes: HashMap<String, Option<Regex>> = HashMap::new();
 
     for (folder, patterns) in &folder_patterns {
-        folder_link_regexes.insert(folder.clone(), build_extraction_regex(patterns));
+        folder_link_regexes.insert(
+            folder.clone(),
+            build_extraction_regex(patterns, markdown_extensions),
+        );
         folder_wiki_regexes.insert(
             folder.clone(),
-            build_wiki_extraction_regex(patterns, &target_names),
+            build_wiki_extraction_regex(patterns, &target_names, markdown_extensions),
         );
-        folder_ref_regexes.insert(folder.clone(), build_ref_extraction_regex(patterns));
+        folder_ref_regexes.insert(
+            folder.clone(),
+            build_ref_extraction_regex(patterns, markdown_extensions),
+        );
     }
 
     let mut files_scanned = 0;
@@ -1458,6 +1495,55 @@ mod tests {
         assert_eq!(links.len(), 1);
         assert_eq!(links[0].from, "/source/");
         assert_eq!(links[0].text, "link to target");
+    }
+
+    /// `.markdown` is a default extension: a `.markdown` note is found, and
+    /// links that spell the target with `.markdown` count as inbound links.
+    #[test]
+    fn test_find_inbound_links_markdown_extension() {
+        let temp_dir = TempDir::new().unwrap();
+        fs::write(temp_dir.path().join("target.markdown"), "# Target\n").unwrap();
+        // One link per source: the result keeps one link per linking page.
+        for (name, body) in [
+            ("inline.markdown", "[inline](target.markdown#top)\n"),
+            ("wiki.md", "[[target.markdown|wiki]]\n"),
+            ("reference.md", "[ref][r]\n\n[r]: /target.markdown\n"),
+        ] {
+            fs::write(temp_dir.path().join(name), body).unwrap();
+        }
+
+        let links = find_inbound_links(
+            "/target/",
+            &LocalVault::new(temp_dir.path()),
+            &mbr_core::Config::default().markdown_extensions,
+            &[],
+            &[],
+            "index.md",
+        );
+
+        let found: Vec<(&str, &str)> = links
+            .iter()
+            .map(|link| (link.from.as_str(), link.text.as_str()))
+            .collect();
+        assert_eq!(
+            found,
+            [
+                ("/inline/", "inline"),
+                ("/reference/", "ref"),
+                ("/wiki/", "wiki")
+            ],
+            "{links:?}"
+        );
+    }
+
+    #[test]
+    fn optional_markdown_extension_prefers_longest() {
+        let exts = ["md".to_string(), "mdx".to_string(), "markdown".to_string()];
+        assert_eq!(
+            optional_markdown_extension(&exts),
+            r"(?:\.(?:markdown|mdx|md))?"
+        );
+        assert_eq!(optional_markdown_extension(&[]), "");
     }
 
     #[test]

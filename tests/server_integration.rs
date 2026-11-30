@@ -277,6 +277,77 @@ async fn test_raw_html_relative_urls_resolve_like_markdown() {
     assert_html_contains(&html, r#"<img src="../docs/images/hero.png" alt="pic">"#);
 }
 
+/// A server with the default `markdown_extensions` (`md`, `markdown`).
+async fn default_extensions_server(repo: &TestRepo) -> TestServer {
+    TestServer::start_with_config_fn(repo, |config| {
+        config.markdown_extensions = mbr::Config::default().markdown_extensions;
+    })
+    .await
+}
+
+/// `.markdown` notes are rendered by default at their trailing-slash URL, and
+/// the extension-bearing spelling redirects there.
+#[tokio::test]
+async fn test_serve_markdown_extension_note() {
+    let repo = TestRepo::new();
+    repo.create_markdown("docs/guide.markdown", "# Guide\n\nBody text.");
+
+    let server = default_extensions_server(&repo).await;
+    let response = server.get("/docs/guide/").await;
+    assert_eq!(response.status(), 200);
+    let html = response.text().await.unwrap();
+    assert_html_contains(&html, "id=\"guide\">Guide</h1>");
+    assert_html_contains(&html, "Body text.");
+
+    for spelling in ["/docs/guide.markdown", "/docs/guide"] {
+        let response = server.get_no_redirect(spelling).await;
+        assert_eq!(response.status(), 301, "{spelling}");
+        assert_eq!(
+            response.headers().get("location").unwrap(),
+            "/docs/guide/",
+            "{spelling}"
+        );
+    }
+
+    server.wait_for_scan().await;
+    let site: serde_json::Value = server.get("/.mbr/site.json").await.json().await.unwrap();
+    let urls: Vec<&str> = site["markdown_files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|file| file["url_path"].as_str())
+        .collect();
+    assert_eq!(urls, ["/docs/guide/"]);
+}
+
+/// `foo.md` and `foo.markdown` share `/foo/`: the `.md` note is served and
+/// is the only one indexed; the `.markdown` spelling redirects to it.
+#[tokio::test]
+async fn test_same_url_siblings_serve_md() {
+    let repo = TestRepo::new();
+    repo.create_markdown("foo.md", "# From md");
+    repo.create_markdown("foo.markdown", "# From markdown");
+
+    let server = default_extensions_server(&repo).await;
+    let html = server.get_text("/foo/").await;
+    assert_html_contains(&html, "From md");
+    assert!(!html.contains("From markdown"), "{html}");
+
+    let response = server.get_no_redirect("/foo.markdown").await;
+    assert_eq!(response.status(), 301);
+    assert_eq!(response.headers().get("location").unwrap(), "/foo/");
+
+    server.wait_for_scan().await;
+    let site: serde_json::Value = server.get("/.mbr/site.json").await.json().await.unwrap();
+    let raw_paths: Vec<&str> = site["markdown_files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|file| file["raw_path"].as_str())
+        .collect();
+    assert_eq!(raw_paths, ["foo.md"]);
+}
+
 #[tokio::test]
 async fn test_serve_markdown_file_with_dotted_name() {
     // Regression: a markdown file whose name contains a period is served at a

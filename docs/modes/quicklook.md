@@ -82,7 +82,7 @@ The extension previews plain text as well as markdown. Which path a file takes i
 
 Verbatim means verbatim: whitespace, tabs and every literal character are preserved exactly, and markdown syntax in a `.txt` file stays as typed rather than being parsed. Long lines scroll horizontally instead of wrapping, so what you see matches what is on disk.
 
-Markdown extensions are the union of the built-in list above and your `markdown_extensions` setting. The built-in list is always honored, so a `.mkdn` file previews as markdown even in a repository whose config only publishes `.md`.
+Markdown extensions are the union of the built-in list above and your `markdown_extensions` setting. The built-in list is always honored, so a `.mkdn` file previews as markdown even in a repository whose config only publishes `.md` and `.markdown` (the default).
 
 ### Limits
 

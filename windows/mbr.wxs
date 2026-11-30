@@ -80,13 +80,13 @@
   <!--
     Shell integration, all under HKLM (per-machine) and removed on uninstall.
 
-    .md is *offered*, not taken: mbr's ProgID is listed in .md's
-    OpenWithProgids and in mbr's registered Capabilities, so it appears under
-    "Open with" and in Settings > Default apps, and the user chooses. The
-    default handler of .md is never written (Windows 10 and 11 ignore an
-    installer's attempt anyway). Only .md: other markdown extensions
-    (.markdown, .mkd, …) render only in repositories whose
-    `markdown_extensions` config lists them, so offering them would open most
+    .md and .markdown are *offered*, not taken: mbr's ProgID is listed in
+    their OpenWithProgids and in mbr's registered Capabilities, so it appears
+    under "Open with" and in Settings > Default apps, and the user chooses.
+    Their default handler is never written (Windows 10 and 11 ignore an
+    installer's attempt anyway). Only these two: they are the default
+    `markdown_extensions`; others (.mkd, .mdown, …) render only in
+    repositories whose config lists them, so offering them would open most
     such files as unrendered text.
 
     A file opens with `mbr.exe -g "<file>"`: the GUI on that note, in the
@@ -106,13 +106,16 @@
         </RegistryKey>
         <RegistryValue Root="HKLM" Key="Software\Classes\.md\OpenWithProgids"
           Name="mbr.Markdown" Type="string" Value="" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\.markdown\OpenWithProgids"
+          Name="mbr.Markdown" Type="string" Value="" />
       </Component>
 
       <Component Id="ApplicationRegistration">
-        <!-- "Open with" lists mbr by its friendly name and only for .md. -->
+        <!-- "Open with" lists mbr by its friendly name, for .md and .markdown only. -->
         <RegistryKey Root="HKLM" Key="Software\Classes\Applications\mbr.exe">
           <RegistryValue Name="FriendlyAppName" Type="string" Value="mbr" KeyPath="yes" />
           <RegistryValue Key="SupportedTypes" Name=".md" Type="string" Value="" />
+          <RegistryValue Key="SupportedTypes" Name=".markdown" Type="string" Value="" />
           <RegistryValue Key="DefaultIcon" Type="string" Value="&quot;[#MbrExe]&quot;,0" />
           <RegistryValue Key="shell\open\command" Type="string"
             Value="&quot;[#MbrExe]&quot; -g &quot;%1&quot;" />
@@ -124,6 +127,7 @@
             Value="Browse, search and present folders of markdown notes." />
           <RegistryValue Name="ApplicationIcon" Type="string" Value="&quot;[#MbrExe]&quot;,0" />
           <RegistryValue Key="FileAssociations" Name=".md" Type="string" Value="mbr.Markdown" />
+          <RegistryValue Key="FileAssociations" Name=".markdown" Type="string" Value="mbr.Markdown" />
         </RegistryKey>
         <RegistryValue Root="HKLM" Key="Software\RegisteredApplications"
           Name="mbr" Type="string" Value="Software\mbr\Capabilities" />

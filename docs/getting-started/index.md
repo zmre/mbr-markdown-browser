@@ -211,9 +211,9 @@ mbr into Program Files for all users, with:
 
 * a Start Menu entry (with mbr's icon), which asks for a folder or file to open;
 
-* **Open with → mbr** for `.md` files (mbr does not take over `.md`; choose it
-  under **Open with**, or make it the default in **Settings → Apps → Default
-  apps**);
+* **Open with → mbr** for `.md` and `.markdown` files (mbr does not take
+  them over; choose it under **Open with**, or make it the default in
+  **Settings → Apps → Default apps**);
 
 * **Open in mbr** on a folder's right-click menu (under **Show more options**
   on Windows 11).

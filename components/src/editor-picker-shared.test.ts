@@ -81,6 +81,12 @@ describe('fsPathToApproxUrl', () => {
     expect(fsPathToApproxUrl('docs/index.md')).toBe('/docs/');
     expect(fsPathToApproxUrl('index.md')).toBe('/');
   });
+
+  it('maps a .markdown note like a .md one, collapsing only the index file', () => {
+    expect(fsPathToApproxUrl('docs/guide.markdown')).toBe('/docs/guide/');
+    expect(fsPathToApproxUrl('docs/index.markdown')).toBe('/docs/index/');
+    expect(fsPathToApproxUrl('docs/index.markdown', 'index.markdown')).toBe('/docs/');
+  });
 });
 
 describe('relativeUrlPath', () => {
