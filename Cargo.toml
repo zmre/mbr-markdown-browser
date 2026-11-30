@@ -29,7 +29,6 @@ edition = "2024"
 rust-version = "1.92"
 authors = ["Patrick Walsh <pwalsh@well.com>"]
 license = "GPL-3.0-or-later"
-homepage = "https://github.com/zmre/mbr-markdown-browser/"
 repository = "https://github.com/zmre/mbr-markdown-browser/"
 documentation = "https://zmre.github.io/mbr-markdown-browser/"
 
@@ -120,7 +119,6 @@ sha2 = "0.11"
 tempfile = "3.27"
 tera = { version = "1.20", features = ["preserve_order", "date-locale"] }
 thiserror = "2.0"
-time = "0.3"
 tokio = { version = "1.53", features = ["rt-multi-thread", "macros", "sync", "time", "net", "fs", "io-util"] }
 tower = { version = "0.5", features = ["util"] }
 tower-http = { version = "0.7", features = ["fs", "trace", "set-header", "compression-gzip"] }
@@ -193,7 +191,6 @@ authors.workspace = true
 license.workspace = true
 readme = "README.md"
 description = "A fast, featureful markdown viewer, browser, and (optional) static site generator"
-homepage.workspace = true
 repository.workspace = true
 documentation.workspace = true
 keywords = ["markdown", "gui", "cli", "productivity", "static"]
