@@ -4,8 +4,7 @@
 # macOS releases are Apple Silicon (arm64) only. Intel macOS was dropped from
 # the release pipeline: no CI job ever warmed an Intel Darwin cache, so every
 # release paid a from-source build of ffmpeg-static and the entire dependency
-# graph on a slow Intel runner. The flake still builds on x86_64-darwin for
-# anyone compiling from source — there is simply no prebuilt Intel artifact.
+# graph on a slow Intel runner. The flake has since dropped x86_64-darwin too.
 #
 # Usage:
 #   scripts/make-macos-dmg.sh <app> <output.dmg>

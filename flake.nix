@@ -34,10 +34,13 @@
     flake-utils,
     ...
   }:
-    flake-utils.lib.eachDefaultSystem (system: let
+    # Apple Silicon macOS and both Linux arches. Intel macOS is unsupported and
+    # has no flake outputs. Listed explicitly so the set does not move with
+    # nix-systems/default (which has since dropped x86_64-darwin too).
+    flake-utils.lib.eachSystem ["aarch64-darwin" "x86_64-linux" "aarch64-linux"] (system: let
       overlays = [(import rust-overlay)];
       nixpkgsForSystem =
-        if (system == "aarch64-darwin" || system == "x86_64-darwin")
+        if system == "aarch64-darwin"
         then nixpkgs-darwin
         else nixpkgs;
       pkgs = import nixpkgsForSystem {
@@ -289,22 +292,14 @@
       archString =
         if system == "aarch64-darwin"
         then "macos-arm64"
-        else if system == "x86_64-darwin"
-        then "macos-x86_64"
         else if system == "aarch64-linux"
         then "linux-arm64"
         else if system == "x86_64-linux"
         then "linux-x86_64"
         else system;
 
-      # swiftc target triple for the QuickLook extension. Must track the host
-      # arch: the .appex has to match the binary it ships next to or macOS will
-      # refuse to load it. Releases are arm64-only now, but x86_64-darwin is
-      # still buildable from source, so the Intel branch stays.
-      swiftTarget =
-        if system == "x86_64-darwin"
-        then "x86_64-apple-macos14.0"
-        else "arm64-apple-macos14.0";
+      # swiftc target triple for the QuickLook extension (Apple Silicon only).
+      swiftTarget = "arm64-apple-macos14.0";
 
       # Source filtering - include Rust sources, templates, and embedded assets
       src = pkgs.lib.cleanSourceWith {
@@ -361,10 +356,10 @@
           pango
           gdk-pixbuf
           atk
-          xorg.libX11
-          xorg.libXcursor
-          xorg.libXi
-          xorg.libXrandr
+          libx11
+          libxcursor
+          libxi
+          libxrandr
         ]);
 
       # Static x264 for H.264 software encoding fallback

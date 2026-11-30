@@ -159,8 +159,8 @@ Pre-built binaries are available on the [GitHub Releases](https://github.com/zmr
 > **Intel Macs are not supported.** Prebuilt macOS downloads are Apple Silicon
 > (arm64) only. Intel (x86_64) macOS builds were dropped, because Apple has not
 > shipped an Intel Mac since 2020 and macOS 26 is the last release to support
-> them. Intel Macs can still build from source — both `cargo install` and
-> `nix build .#mbr` work on `x86_64-darwin`.
+> them. The Nix flake has no `x86_64-darwin` outputs either; `cargo install` may
+> still work on an Intel Mac, but it is untested.
 
 ### macOS App Bundle
 
