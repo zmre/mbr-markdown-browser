@@ -3741,9 +3741,7 @@ impl Server {
         let files = config.task_index.snapshot();
         // The reader's date when the request names one (it always does from
         // the browser), so "overdue" turns over at the reader's midnight.
-        let today = query
-            .today
-            .unwrap_or_else(|| chrono::Local::now().date_naive());
+        let today = query.today.unwrap_or_else(mbr_core::dates::local_today);
         if query.mode == mbr_core::task_query::TaskMode::Grid {
             // The day notes of the range come from the memoized periodic
             // index; while it is unavailable (calendar off, scan still
@@ -4276,9 +4274,7 @@ impl Server {
         }
 
         // Local wall clock, matching the naive/local dates `tasks.rs` parses.
-        let stamp = config
-            .tasks_stamp_done
-            .then(|| chrono::Local::now().naive_local());
+        let stamp = config.tasks_stamp_done.then(mbr_core::dates::local_now);
         let patched =
             match mbr_core::tasks::patch_task_line(&source, req.line, &req.expected, req.to, stamp)
             {
@@ -4435,13 +4431,11 @@ impl Server {
         if let Err(err) = config.refuse_read_only(&md_path) {
             return err.into_response();
         }
-        let reviewed_at = match mbr_core::flashcards::parse_review_time(
-            &req.at,
-            chrono::Utc::now().naive_utc(),
-        ) {
-            Ok(time) => time,
-            Err(e) => return (StatusCode::UNPROCESSABLE_ENTITY, e.to_string()).into_response(),
-        };
+        let reviewed_at =
+            match mbr_core::flashcards::parse_review_time(&req.at, mbr_core::dates::utc_now()) {
+                Ok(time) => time,
+                Err(e) => return (StatusCode::UNPROCESSABLE_ENTITY, e.to_string()).into_response(),
+            };
         let _write_guard = config.file_write_locks.lock(&md_path).await;
         let source = match Self::read_markdown_source(&config, &md_path, "flashcard review").await {
             Ok(source) => source,
@@ -9128,8 +9122,9 @@ fn generate_etag(content: &[u8]) -> String {
 
 /// Generates a Last-Modified header value from a Unix timestamp.
 fn generate_last_modified(timestamp: u64) -> Option<String> {
-    chrono::DateTime::from_timestamp(timestamp as i64, 0)
-        .map(|dt| dt.format("%a, %d %b %Y %H:%M:%S GMT").to_string())
+    jiff::Timestamp::from_second(i64::try_from(timestamp).ok()?)
+        .ok()
+        .map(|t| t.strftime("%a, %d %b %Y %H:%M:%S GMT").to_string())
 }
 
 /// Standard cache control header value for development mode.

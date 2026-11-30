@@ -781,8 +781,9 @@ pub fn markdown_file_to_json(file_info: &MarkdownInfo) -> Value {
         .and_then(|fm| fm.get("type"))
         .cloned();
 
-    let modified_date = chrono::DateTime::from_timestamp(file_info.modified as i64, 0)
-        .map(|dt| dt.format("%Y-%m-%d %H:%M").to_string())
+    let modified_date = jiff::Timestamp::from_second(file_info.modified as i64)
+        .ok()
+        .map(|t| t.strftime("%Y-%m-%d %H:%M").to_string())
         .unwrap_or_else(|| "Unknown".to_string());
 
     json!({

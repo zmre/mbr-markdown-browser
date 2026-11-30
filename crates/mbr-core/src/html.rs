@@ -64,7 +64,7 @@ use std::collections::HashMap;
 
 use crate::attrs::ParsedAttrs;
 use crate::tasks::{Annotations, TaskPriority, TaskStatus};
-use chrono::NaiveDateTime;
+use jiff::civil::{DateTime, Time};
 use pulldown_cmark_escape::IoWriter;
 use pulldown_cmark_escape::{FmtWriter, StrWrite, escape_href, escape_html, escape_html_body_text};
 
@@ -413,7 +413,7 @@ pub(crate) fn task_annotations_html(annotations: &Annotations) -> String {
         push_task_time(
             &mut html,
             "mbr-task-canceled-on",
-            canceled_on.and_time(chrono::NaiveTime::MIN),
+            canceled_on.to_datetime(Time::midnight()),
             false,
         );
     }
@@ -421,7 +421,7 @@ pub(crate) fn task_annotations_html(annotations: &Annotations) -> String {
         push_task_time(
             &mut html,
             "mbr-task-moved",
-            moved_to.and_time(chrono::NaiveTime::MIN),
+            moved_to.to_datetime(Time::midnight()),
             false,
         );
     }
@@ -461,16 +461,16 @@ const fn task_priority_chip(priority: TaskPriority) -> Option<(&'static str, &'s
 /// *today* — a server render is cached and a static build is frozen, so an
 /// "overdue" class baked in at render time would be a lie by tomorrow. Marking
 /// overdue is left to the frontend, which knows what day it is.
-fn push_task_time(html: &mut String, class: &str, value: NaiveDateTime, has_time: bool) {
+fn push_task_time(html: &mut String, class: &str, value: DateTime, has_time: bool) {
     let (attr, label) = if has_time {
         (
-            value.format("%Y-%m-%dT%H:%M").to_string(),
-            value.format("%b %-d, %-I:%M %p").to_string(),
+            value.strftime("%Y-%m-%dT%H:%M").to_string(),
+            value.strftime("%b %-d, %-I:%M %p").to_string(),
         )
     } else {
         (
-            value.format("%Y-%m-%d").to_string(),
-            value.format("%b %-d").to_string(),
+            value.strftime("%Y-%m-%d").to_string(),
+            value.strftime("%b %-d").to_string(),
         )
     };
     let _ = write!(
@@ -1571,15 +1571,14 @@ mod tests {
         let annotations = Annotations {
             priority: TaskPriority::Urgent,
             tags: vec!["work".to_string(), "ops".to_string()],
-            due: chrono::NaiveDate::from_ymd_opt(2026, 8, 5).and_then(|d| d.and_hms_opt(15, 0, 0)),
+            due: Some(jiff::civil::date(2026, 8, 5).at(15, 0, 0, 0)),
             due_has_time: true,
-            scheduled: chrono::NaiveDate::from_ymd_opt(2026, 8, 3)
-                .and_then(|d| d.and_hms_opt(9, 30, 0)),
+            scheduled: Some(jiff::civil::date(2026, 8, 3).at(9, 30, 0, 0)),
             scheduled_has_time: true,
-            done: chrono::NaiveDate::from_ymd_opt(2026, 8, 4).and_then(|d| d.and_hms_opt(0, 0, 0)),
+            done: Some(jiff::civil::date(2026, 8, 4).at(0, 0, 0, 0)),
             done_has_time: false,
-            canceled_on: chrono::NaiveDate::from_ymd_opt(2026, 8, 6),
-            moved_to: chrono::NaiveDate::from_ymd_opt(2026, 9, 1),
+            canceled_on: Some(jiff::civil::date(2026, 8, 6)),
+            moved_to: Some(jiff::civil::date(2026, 9, 1)),
         };
         assert_eq!(
             task_annotations_html(&annotations),

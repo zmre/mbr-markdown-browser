@@ -45,9 +45,9 @@ mobile = [
 [dependencies]
 mbr-core.workspace = true
 
-# The QuickLook day calendar's date: `Local` for a note dated by birthtime.
-chrono.workspace = true
 html-escape.workspace = true
+# The QuickLook day calendar's date: the system zone for a note dated by birthtime.
+jiff.workspace = true
 percent-encoding.workspace = true
 regex.workspace = true
 serde.workspace = true

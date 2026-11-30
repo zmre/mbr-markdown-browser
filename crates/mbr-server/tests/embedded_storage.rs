@@ -649,7 +649,9 @@ fn edit_request(method: &str, uri: &str, json: Option<String>) -> Request<Body> 
 
 /// Every endpoint that reads a note before handing it out or patching it.
 fn every_edit_read(base_hash: &str) -> Vec<(&'static str, Request<Body>)> {
-    let at = chrono::Local::now().format("%Y-%m-%d %H:%M").to_string();
+    let at = mbr_core::dates::local_now()
+        .strftime("%Y-%m-%d %H:%M")
+        .to_string();
     vec![
         ("raw", edit_request("GET", "/.mbr/raw/notes.md", None)),
         (

@@ -41,7 +41,9 @@
 //!
 //! Pure, no I/O.
 
-use chrono::{Datelike, Days, LocalResult, Months, NaiveDate, NaiveTime, TimeDelta, TimeZone};
+use jiff::civil::{Date, Time};
+use jiff::tz::{AmbiguousOffset, TimeZone};
+use jiff::{SignedDuration, Span, ToSpan};
 
 use crate::calendar::{Period, PeriodKind};
 
@@ -55,16 +57,16 @@ const MAX_COUNT_DIGITS: usize = 6;
 const MIN_RELATIVE_YEAR: i32 = 1000;
 
 /// The last date an expression can name; see the module docs.
-const LAST_DATE: NaiveDate = NaiveDate::from_ymd_opt(9999, 12, 31).expect("valid date");
+const LAST_DATE: Date = Date::constant(9999, 12, 31);
 
 /// The first date a period can name; [`DateRange::EMPTY`]'s `to`.
-const FIRST_DATE: NaiveDate = NaiveDate::from_ymd_opt(1000, 1, 1).expect("valid date");
+const FIRST_DATE: Date = Date::constant(1000, 1, 1);
 
 /// An inclusive range of calendar dates; `None` is an open end.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct DateRange {
-    pub from: Option<NaiveDate>,
-    pub to: Option<NaiveDate>,
+    pub from: Option<Date>,
+    pub to: Option<Date>,
 }
 
 impl DateRange {
@@ -96,7 +98,7 @@ impl DateRange {
     }
 
     /// Whether `date` lies in the range.
-    pub fn contains(&self, date: NaiveDate) -> bool {
+    pub fn contains(&self, date: Date) -> bool {
         self.from.is_none_or(|from| date >= from) && self.to.is_none_or(|to| date <= to)
     }
 
@@ -104,13 +106,16 @@ impl DateRange {
     /// of `from` up to (excluding) the first instant of the day after `to`.
     /// Computed once per query, so that a timestamp is checked with two
     /// integer compares instead of a time-zone conversion per file.
-    pub fn instants<Tz: TimeZone>(&self, tz: &Tz) -> InstantRange {
+    pub fn instants(&self, tz: &TimeZone) -> InstantRange {
         InstantRange {
             from: self.from.map(|d| start_of_day(d, tz)),
-            until: self
-                .to
-                .and_then(|d| d.succ_opt())
-                .map(|d| start_of_day(d, tz)),
+            until: self.to.map(|d| match d.tomorrow() {
+                Ok(next) => start_of_day(next, tz),
+                // The day after 9999-12-31 is past jiff's civil range; its
+                // first instant is computed by hand, as for a day whose
+                // instants jiff cannot hold (see `start_of_day`).
+                Err(_) => utc_start_of_day(d) + 86_400 - offset_seconds_at(d, tz),
+            }),
         }
     }
 }
@@ -139,17 +144,43 @@ impl InstantRange {
 /// probes forward in 15-minute steps (every real transition is on a quarter
 /// hour) for the first local time that exists. On a skipped day that is the
 /// next day's first instant, which is still right for "on or after `date`".
-fn start_of_day<Tz: TimeZone>(date: NaiveDate, tz: &Tz) -> i64 {
-    let midnight = date.and_time(NaiveTime::MIN);
+fn start_of_day(date: Date, tz: &TimeZone) -> i64 {
+    let midnight = date.to_datetime(Time::midnight());
     (0..=(48 * 4))
         .find_map(|step| {
-            let local = midnight + TimeDelta::minutes(15 * step);
-            match tz.from_local_datetime(&local) {
-                LocalResult::Single(t) | LocalResult::Ambiguous(t, _) => Some(t.timestamp()),
-                LocalResult::None => None,
+            let local = midnight
+                .checked_add(SignedDuration::from_mins(15 * step))
+                .ok()?;
+            let ambiguous = tz.to_ambiguous_timestamp(local);
+            match ambiguous.offset() {
+                AmbiguousOffset::Gap { .. } => None,
+                // A fold's first instant is the earlier offset's.
+                AmbiguousOffset::Unambiguous { .. } | AmbiguousOffset::Fold { .. } => {
+                    ambiguous.earlier().ok().map(|t| t.as_second())
+                }
             }
         })
-        .unwrap_or_else(|| midnight.and_utc().timestamp())
+        .unwrap_or_else(|| utc_start_of_day(date) - offset_seconds_at(date, tz))
+}
+
+/// The unix seconds of `date`'s midnight read as UTC.
+fn utc_start_of_day(date: Date) -> i64 {
+    crate::dates::utc_unix_secs(date.to_datetime(Time::midnight()))
+}
+
+/// `tz`'s offset at `date`'s midnight, in seconds east of UTC, for a day
+/// whose instants jiff cannot hold (the first and last days of its range at
+/// some offsets). The earlier offset of a fold, the one before a gap.
+fn offset_seconds_at(date: Date, tz: &TimeZone) -> i64 {
+    let offset = match tz
+        .to_ambiguous_timestamp(date.to_datetime(Time::midnight()))
+        .offset()
+    {
+        AmbiguousOffset::Unambiguous { offset } => offset,
+        AmbiguousOffset::Gap { before, .. } => before,
+        AmbiguousOffset::Fold { before, .. } => before,
+    };
+    i64::from(offset.seconds())
 }
 
 /// `>=`, `>`, `<=` or `<`.
@@ -230,11 +261,11 @@ impl DateExpr {
     }
 
     /// The dates the expression names, relative forms resolved against `today`.
-    fn resolve(&self, today: NaiveDate) -> DateRange {
+    fn resolve(&self, today: Date) -> DateRange {
         self.resolve_unbounded(today).bounded()
     }
 
-    fn resolve_unbounded(&self, today: NaiveDate) -> DateRange {
+    fn resolve_unbounded(&self, today: Date) -> DateRange {
         match *self {
             DateExpr::Period(p) => period_range(p),
             DateExpr::Range { from, to } => DateRange {
@@ -246,14 +277,14 @@ impl DateExpr {
                     from: Some(p.start()),
                     to: None,
                 },
-                // `succ_opt` of 9999-12-31 is 10000-01-01, which `bounded`
-                // turns into the empty range.
-                Comparison::After => match p.end().succ_opt() {
-                    Some(from) => DateRange {
+                // The day after 9999-12-31 does not exist: nothing lies
+                // after it, so the range is empty.
+                Comparison::After => match p.end().tomorrow() {
+                    Ok(from) => DateRange {
                         from: Some(from),
                         to: None,
                     },
-                    None => DateRange::EMPTY,
+                    Err(_) => DateRange::EMPTY,
                 },
                 Comparison::AtOrBefore => DateRange {
                     from: None,
@@ -261,7 +292,7 @@ impl DateExpr {
                 },
                 Comparison::Before => DateRange {
                     from: None,
-                    to: p.start().pred_opt(),
+                    to: p.start().yesterday().ok(),
                 },
             },
             DateExpr::Relative(rel) => resolve_relative(rel, today),
@@ -273,7 +304,7 @@ impl DateExpr {
 /// `None` when it is not a date expression (the facet is then an ordinary
 /// substring facet). The module's one entry point: the parsed form never
 /// leaves it.
-pub fn evaluate(value: &str, today: NaiveDate) -> Option<DateRange> {
+pub fn evaluate(value: &str, today: Date) -> Option<DateRange> {
     DateExpr::parse(value).map(|expr| expr.resolve(today))
 }
 
@@ -341,63 +372,64 @@ fn parse_relative(s: &str) -> Option<Relative> {
     })
 }
 
-fn resolve_relative(rel: Relative, today: NaiveDate) -> DateRange {
-    let day = |d: NaiveDate| DateRange {
+fn resolve_relative(rel: Relative, today: Date) -> DateRange {
+    let day = |d: Date| DateRange {
         from: Some(d),
         to: Some(d),
     };
-    let of = |d: NaiveDate, kind| period_range(Period::of_date(d, kind));
+    let of = |d: Date, kind| period_range(Period::of_date(d, kind));
     match rel {
         Relative::Today => day(today),
-        Relative::Yesterday => day(today.pred_opt().unwrap_or(today)),
+        Relative::Yesterday => day(today.yesterday().unwrap_or(today)),
         Relative::ThisWeek => of(today, PeriodKind::Week),
-        Relative::LastWeek => of(
-            today.checked_sub_days(Days::new(7)).unwrap_or(today),
-            PeriodKind::Week,
-        ),
+        Relative::LastWeek => of(days_back(today, 7).unwrap_or(today), PeriodKind::Week),
         Relative::ThisMonth => of(today, PeriodKind::Month),
         Relative::LastMonth => of(
             today
-                .with_day(1)
-                .and_then(|first| first.checked_sub_months(Months::new(1)))
+                .first_of_month()
+                .checked_sub(1.month())
                 .unwrap_or(today),
             PeriodKind::Month,
         ),
         Relative::ThisYear => of(today, PeriodKind::Year),
         Relative::Last { count, unit } => {
             let start = match unit {
-                CountUnit::Days => today.checked_sub_days(Days::new(u64::from(count) - 1)),
-                CountUnit::Weeks => today.checked_sub_days(Days::new(u64::from(count) * 7 - 1)),
+                CountUnit::Days => days_back(today, i64::from(count) - 1),
+                CountUnit::Weeks => days_back(today, i64::from(count) * 7 - 1),
                 CountUnit::Months => months_back_inclusive(today, count),
                 CountUnit::Years => count
                     .checked_mul(12)
                     .and_then(|months| months_back_inclusive(today, months)),
             };
             DateRange {
-                from: start.filter(|d| d.year() >= MIN_RELATIVE_YEAR),
+                from: start.filter(|d| i32::from(d.year()) >= MIN_RELATIVE_YEAR),
                 to: Some(today),
             }
         }
     }
 }
 
+/// `today` minus `days` days, `None` before the first date jiff can name.
+fn days_back(today: Date, days: i64) -> Option<Date> {
+    today.checked_sub(Span::new().try_days(days).ok()?).ok()
+}
+
 /// The day after the same date `months` months before `today` (clamped to a
 /// shorter month's last day).
-fn months_back_inclusive(today: NaiveDate, months: u32) -> Option<NaiveDate> {
-    today
-        .checked_sub_months(Months::new(months))
-        .and_then(|d| d.succ_opt())
+fn months_back_inclusive(today: Date, months: u32) -> Option<Date> {
+    let span = Span::new().try_months(i64::from(months)).ok()?;
+    today.checked_sub(span).ok().and_then(|d| d.tomorrow().ok())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::{FixedOffset, Utc};
+    use jiff::tz::Offset;
     use proptest::prelude::*;
     use serde::Deserialize;
 
-    fn date(s: &str) -> NaiveDate {
-        NaiveDate::parse_from_str(s, "%Y-%m-%d").expect("test date")
+    fn date(s: &str) -> Date {
+        crate::dates::parse_ymd(s).expect("test date")
     }
 
     #[derive(Deserialize)]
@@ -471,18 +503,15 @@ mod tests {
 
     #[test]
     fn instants_cover_whole_local_days() {
-        let tz = FixedOffset::west_opt(5 * 3600).unwrap();
+        let tz = TimeZone::fixed(Offset::constant(-5));
         let r = DateRange {
             from: Some(date("2026-10-31")),
             to: Some(date("2026-10-31")),
         };
         let i = r.instants(&tz);
         let at = |s: &str| {
-            tz.from_local_datetime(
-                &chrono::NaiveDateTime::parse_from_str(s, "%Y-%m-%d %H:%M:%S").unwrap(),
-            )
-            .unwrap()
-            .timestamp() as u64
+            let local: jiff::civil::DateTime = s.parse().unwrap();
+            tz.to_timestamp(local).unwrap().as_second() as u64
         };
         assert!(i.contains(at("2026-10-31 00:00:00")));
         assert!(i.contains(at("2026-10-31 23:59:59")));
@@ -536,20 +565,17 @@ mod tests {
             secs in 0u64..4_102_444_800,
             offset_minutes in -14 * 60i32..=14 * 60,
         ) {
-            let tz = FixedOffset::east_opt(offset_minutes * 60).unwrap();
+            let tz = TimeZone::fixed(Offset::from_seconds(offset_minutes * 60).unwrap());
             let (from, to) = if a <= b { (a, b) } else { (b, a) };
             let range = DateRange { from: Some(from), to: Some(to) };
-            let local = chrono::DateTime::from_timestamp(secs as i64, 0)
-                .unwrap()
-                .with_timezone(&tz)
-                .date_naive();
+            let local = crate::dates::date_of_unix_secs(secs as i64, &tz).unwrap();
             prop_assert_eq!(range.instants(&tz).contains(secs), range.contains(local));
         }
     }
 
     #[test]
     fn empty_range_matches_no_instant() {
-        let i = DateRange::EMPTY.instants(&Utc);
+        let i = DateRange::EMPTY.instants(&TimeZone::UTC);
         for secs in [0, 1_700_000_000, 253_402_300_799] {
             assert!(!i.contains(secs), "{secs}");
         }
@@ -561,15 +587,63 @@ mod tests {
             from: Some(date("1970-01-02")),
             to: None,
         };
-        let i = r.instants(&Utc);
+        let i = r.instants(&TimeZone::UTC);
         assert!(!i.contains(86_399));
         assert!(i.contains(86_400));
     }
 
-    fn arb_date() -> impl Strategy<Value = NaiveDate> {
-        (1000i32..=9999, 1u32..=366).prop_map(|(y, ord)| {
-            NaiveDate::from_yo_opt(y, ord)
-                .unwrap_or_else(|| NaiveDate::from_yo_opt(y, 365).unwrap())
+    /// The last days jiff can name: 9999-12-31's instants lie past
+    /// `Timestamp::MAX` at some offsets and the day after it does not exist,
+    /// so both bounds are computed by hand — exactly as for any other day.
+    #[test]
+    fn instants_at_the_end_of_the_range() {
+        let last = DateRange {
+            from: Some(LAST_DATE),
+            to: Some(LAST_DATE),
+        };
+        let utc = last.instants(&TimeZone::UTC);
+        assert!(!utc.contains(253_402_214_399));
+        assert!(utc.contains(253_402_214_400));
+        assert!(utc.contains(253_402_300_799));
+        assert!(!utc.contains(253_402_300_800));
+        let denver = last.instants(&TimeZone::fixed(Offset::constant(-7)));
+        assert!(!denver.contains(253_402_214_400 + 7 * 3600 - 1));
+        assert!(denver.contains(253_402_214_400 + 7 * 3600));
+        assert!(denver.contains(253_402_300_800 + 7 * 3600 - 1));
+        assert!(!denver.contains(253_402_300_800 + 7 * 3600));
+        let kiritimati = last.instants(&TimeZone::fixed(Offset::constant(14)));
+        assert!(kiritimati.contains(253_402_214_400 - 14 * 3600));
+        assert!(!kiritimati.contains(253_402_300_800 - 14 * 3600));
+    }
+
+    /// A zone whose clocks skip midnight: the day starts at the first local
+    /// time that exists.
+    #[test]
+    fn instants_start_at_the_first_existing_local_time() {
+        // Santiago springs forward at 00:00 → 01:00 (2026-09-06).
+        let Ok(tz) = TimeZone::get("America/Santiago") else {
+            return; // no tzdb on this host
+        };
+        let day = DateRange {
+            from: Some(date("2026-09-06")),
+            to: None,
+        };
+        let one_am = tz
+            .to_timestamp(date("2026-09-06").at(1, 0, 0, 0))
+            .unwrap()
+            .as_second();
+        let i = day.instants(&tz);
+        assert!(i.contains(one_am as u64));
+        assert!(!i.contains(one_am as u64 - 1));
+    }
+
+    fn arb_date() -> impl Strategy<Value = Date> {
+        (1000i16..=9999, 1i16..=366).prop_map(|(y, ord)| {
+            let jan1 = Date::new(y, 1, 1).unwrap();
+            jan1.with()
+                .day_of_year(ord)
+                .build()
+                .unwrap_or_else(|_| jan1.with().day_of_year(365).build().unwrap())
         })
     }
 

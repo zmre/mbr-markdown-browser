@@ -39,7 +39,8 @@
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
-use chrono::{NaiveDate, NaiveDateTime, Timelike};
+use jiff::ToSpan;
+use jiff::civil::{Date, DateTime};
 use serde::{Deserialize, Serialize};
 
 use crate::calendar::{Period, PeriodicIndex};
@@ -76,9 +77,9 @@ pub struct TaskQuery {
     pub limit: usize,
     /// First day of a [`TaskMode::Grid`] range, inclusive. Ignored by the
     /// other modes; see [`grid_range`] for the defaults and the clamp.
-    pub from: Option<NaiveDate>,
+    pub from: Option<Date>,
     /// Last day of a [`TaskMode::Grid`] range, inclusive.
-    pub to: Option<NaiveDate>,
+    pub to: Option<Date>,
     /// The reader's local date, `YYYY-MM-DD`: what "overdue", "today" and
     /// "tomorrow" mean in every mode (calendar buckets, the `due` filter, a
     /// grid day's `overdue`, `overdue_before_range`, the grid's default
@@ -86,7 +87,7 @@ pub struct TaskQuery {
     /// only it knows the reader's time zone. Absent or malformed → the
     /// server's local date (the same lenient reading as search's `today`).
     #[serde(deserialize_with = "crate::search::lenient_date")]
-    pub today: Option<NaiveDate>,
+    pub today: Option<Date>,
 }
 
 impl Default for TaskQuery {
@@ -198,7 +199,7 @@ pub enum DueBucket {
     /// Due tomorrow.
     Tomorrow,
     /// Due on a specific later day (one group per date).
-    Upcoming(NaiveDate),
+    Upcoming(Date),
     /// No due date. Always last.
     NoDue,
 }
@@ -214,16 +215,16 @@ pub enum DueBucket {
 /// # Examples
 ///
 /// ```
-/// use chrono::NaiveDate;
+/// use jiff::civil::date;
 /// use mbr_core::task_query::{DueBucket, due_bucket};
 ///
-/// let today = NaiveDate::from_ymd_opt(2026, 12, 31).unwrap();
-/// let due = NaiveDate::from_ymd_opt(2027, 1, 1).unwrap().and_hms_opt(9, 0, 0);
+/// let today = date(2026, 12, 31);
+/// let due = Some(date(2027, 1, 1).at(9, 0, 0, 0));
 /// // New Year's Day is "tomorrow" from New Year's Eve.
 /// assert_eq!(due_bucket(due, today), DueBucket::Tomorrow);
 /// assert_eq!(due_bucket(None, today), DueBucket::NoDue);
 /// ```
-pub fn due_bucket(due: Option<NaiveDateTime>, today: NaiveDate) -> DueBucket {
+pub fn due_bucket(due: Option<DateTime>, today: Date) -> DueBucket {
     let Some(due) = due else {
         return DueBucket::NoDue;
     };
@@ -234,10 +235,10 @@ pub fn due_bucket(due: Option<NaiveDateTime>, today: NaiveDate) -> DueBucket {
     if date == today {
         return DueBucket::Today;
     }
-    // `succ_opt` handles month and year rollover; it is `None` only at the end
-    // of chrono's representable range, where "tomorrow" does not exist and
+    // `tomorrow` handles month and year rollover; it fails only at the end
+    // of jiff's representable range, where "tomorrow" does not exist and
     // every future date is simply upcoming.
-    if today.succ_opt() == Some(date) {
+    if today.tomorrow().ok() == Some(date) {
         return DueBucket::Tomorrow;
     }
     DueBucket::Upcoming(date)
@@ -361,7 +362,7 @@ pub struct TaskGroup {
     pub url_path: Option<String>,
     /// The date this group covers, for `Today`/`Tomorrow`/`Upcoming` buckets.
     /// `None` in category mode and for `Overdue`/no-due-date.
-    pub date: Option<NaiveDate>,
+    pub date: Option<Date>,
     /// Completed tasks counted by this group's rule (see the module docs).
     pub done: u32,
     /// Total tasks counted by this group's rule.
@@ -403,12 +404,12 @@ struct Filters {
     priorities: Vec<TaskPriority>,
     due: DueFilter,
     include: IncludeFilter,
-    today: NaiveDate,
+    today: Date,
     calendar: bool,
 }
 
 impl Filters {
-    fn new(query: &TaskQuery, today: NaiveDate) -> Self {
+    fn new(query: &TaskQuery, today: Date) -> Self {
         Self {
             terms: parse_task_query(&query.q),
             // An empty selection is the spec's default view: incomplete only.
@@ -487,11 +488,7 @@ impl Filters {
 ///
 /// Answers the list modes: a [`TaskMode::Grid`] query has its own body and
 /// goes to [`run_grid_query`].
-pub fn run_query(
-    files: &[Arc<FileTasks>],
-    query: &TaskQuery,
-    today: NaiveDate,
-) -> TaskQueryResponse {
+pub fn run_query(files: &[Arc<FileTasks>], query: &TaskQuery, today: Date) -> TaskQueryResponse {
     let start = std::time::Instant::now();
     let filters = Filters::new(query, today);
     let folder = folder_scope(query.folder.as_deref());
@@ -676,10 +673,10 @@ fn bucket_label(bucket: &DueBucket) -> String {
     }
 }
 
-fn bucket_date(bucket: &DueBucket, today: NaiveDate) -> Option<NaiveDate> {
+fn bucket_date(bucket: &DueBucket, today: Date) -> Option<Date> {
     match bucket {
         DueBucket::Today => Some(today),
-        DueBucket::Tomorrow => today.succ_opt(),
+        DueBucket::Tomorrow => today.tomorrow().ok(),
         DueBucket::Upcoming(date) => Some(*date),
         DueBucket::Overdue | DueBucket::NoDue => None,
     }
@@ -770,7 +767,7 @@ fn truncate_groups(groups: &mut Vec<TaskGroup>, limit: usize) {
 pub const MAX_GRID_DAYS: u32 = 62;
 
 /// Days a grid request covers when it names no `to`: one week.
-const DEFAULT_GRID_DAYS: u64 = 7;
+const DEFAULT_GRID_DAYS: i64 = 7;
 
 /// The inclusive range a grid request covers.
 ///
@@ -783,23 +780,19 @@ const DEFAULT_GRID_DAYS: u64 = 7;
 /// # Examples
 ///
 /// ```
-/// use chrono::NaiveDate;
+/// use jiff::civil::date;
 /// use mbr_core::task_query::grid_range;
 ///
-/// let d = |m, day| NaiveDate::from_ymd_opt(2026, m, day).unwrap();
+/// let d = |m, day| date(2026, m, day);
 /// assert_eq!(grid_range(Some(d(10, 31)), Some(d(10, 1)), d(1, 1)), (d(10, 1), d(10, 31)));
 /// assert_eq!(grid_range(Some(d(1, 1)), Some(d(12, 31)), d(1, 1)), (d(1, 1), d(3, 3)));
 /// assert_eq!(grid_range(None, None, d(5, 4)), (d(5, 4), d(5, 10)));
 /// ```
-pub fn grid_range(
-    from: Option<NaiveDate>,
-    to: Option<NaiveDate>,
-    today: NaiveDate,
-) -> (NaiveDate, NaiveDate) {
+pub fn grid_range(from: Option<Date>, to: Option<Date>, today: Date) -> (Date, Date) {
     let start = from.unwrap_or(today);
     let end = to.unwrap_or_else(|| {
         start
-            .checked_add_days(chrono::Days::new(DEFAULT_GRID_DAYS - 1))
+            .checked_add((DEFAULT_GRID_DAYS - 1).days())
             .unwrap_or(start)
     });
     let (start, end) = if end < start {
@@ -808,8 +801,8 @@ pub fn grid_range(
         (start, end)
     };
     let last = start
-        .checked_add_days(chrono::Days::new(u64::from(MAX_GRID_DAYS - 1)))
-        .unwrap_or(NaiveDate::MAX);
+        .checked_add(i64::from(MAX_GRID_DAYS - 1).days())
+        .unwrap_or(Date::MAX);
     (start, end.min(last))
 }
 
@@ -837,7 +830,7 @@ pub enum Placement {
 /// The done date counts only for a task whose checkbox says done: an open
 /// task carrying a stale stamp (the box unticked by hand) is still pending,
 /// and placing it on a past day would draw it as finished work.
-fn grid_placement(task: &Task) -> Option<(NaiveDateTime, bool, Placement)> {
+fn grid_placement(task: &Task) -> Option<(DateTime, bool, Placement)> {
     match task.status {
         TaskStatus::Canceled => None,
         TaskStatus::Done if task.done.is_some() => task
@@ -963,9 +956,9 @@ pub struct GridDay {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct TaskGridResponse {
     /// The range covered, after [`grid_range`]'s defaults and clamp.
-    pub from: NaiveDate,
+    pub from: Date,
     /// Last day covered, inclusive.
-    pub to: NaiveDate,
+    pub to: Date,
     /// Days with at least one placed task (open or done), keyed `YYYY-MM-DD`.
     pub days: BTreeMap<String, GridDay>,
     /// Open tasks with **no** date at all in each day note of the range
@@ -985,25 +978,17 @@ pub struct TaskGridResponse {
 }
 
 /// Grid placement of `task` when it falls inside `from..=to`.
-fn placed_in(
-    task: &Task,
-    from: NaiveDate,
-    to: NaiveDate,
-) -> Option<(NaiveDateTime, bool, Placement)> {
+fn placed_in(task: &Task, from: Date, to: Date) -> Option<(DateTime, bool, Placement)> {
     grid_placement(task).filter(|(at, _, _)| (from..=to).contains(&at.date()))
 }
 
 /// The `url_path` of each **day note** of `from..=to`, with its date: one
 /// periodic-index lookup per day, at most [`MAX_GRID_DAYS`].
-fn day_notes_in(
-    periodic: Option<&PeriodicIndex>,
-    from: NaiveDate,
-    to: NaiveDate,
-) -> HashMap<&str, NaiveDate> {
+fn day_notes_in(periodic: Option<&PeriodicIndex>, from: Date, to: Date) -> HashMap<&str, Date> {
     let Some(index) = periodic else {
         return HashMap::new();
     };
-    from.iter_days()
+    from.series(1.day())
         .take_while(|day| *day <= to)
         .filter_map(|day| {
             let note = index.get(&Period::day(day)?)?;
@@ -1074,7 +1059,7 @@ struct DayTally<'a> {
 pub fn run_grid_query(
     files: &[Arc<FileTasks>],
     query: &TaskQuery,
-    today: NaiveDate,
+    today: Date,
     periodic: Option<&PeriodicIndex>,
 ) -> TaskGridResponse {
     let start = std::time::Instant::now();
@@ -1087,8 +1072,8 @@ pub fn run_grid_query(
     // future must not call next week's deadlines late.
     let overdue_cutoff = from.min(today);
 
-    let mut days: BTreeMap<NaiveDate, DayTally<'_>> = BTreeMap::new();
-    let mut undated: BTreeMap<NaiveDate, u32> = BTreeMap::new();
+    let mut days: BTreeMap<Date, DayTally<'_>> = BTreeMap::new();
+    let mut undated: BTreeMap<Date, u32> = BTreeMap::new();
     let mut overdue_before_range = 0u32;
     let mut facets = FacetCounts::default();
     let mut total_matches = 0usize;
@@ -1136,7 +1121,9 @@ pub fn run_grid_query(
             day.matched += 1;
             total_matches += 1;
             if keep_rows {
-                let minutes = has_time.then(|| at.hour() * 60 + at.minute());
+                let minutes = has_time.then(|| {
+                    u32::from(at.hour().unsigned_abs()) * 60 + u32::from(at.minute().unsigned_abs())
+                });
                 day.rows.push(GridRow {
                     file,
                     task,
@@ -1262,12 +1249,12 @@ mod tests {
     use super::*;
     use crate::tasks::{MarkerRule, scan_source_tasks, scan_source_tasks_with_markers};
 
-    fn day(y: i32, m: u32, d: u32) -> NaiveDate {
-        NaiveDate::from_ymd_opt(y, m, d).expect("valid test date")
+    fn day(y: i32, m: u32, d: u32) -> Date {
+        crate::dates::ymd(y, m, d).expect("valid test date")
     }
 
     /// Today for every test below, unless a test says otherwise.
-    fn today() -> NaiveDate {
+    fn today() -> Date {
         day(2026, 8, 4)
     }
 
@@ -1424,8 +1411,8 @@ mod tests {
 
     // ---- due_bucket ----------------------------------------------------------
 
-    fn bucket_for(date: NaiveDate, today: NaiveDate) -> DueBucket {
-        due_bucket(date.and_hms_opt(9, 0, 0), today)
+    fn bucket_for(date: Date, today: Date) -> DueBucket {
+        due_bucket(Some(date.at(9, 0, 0, 0)), today)
     }
 
     #[test]
@@ -1445,9 +1432,9 @@ mod tests {
     fn a_task_due_later_today_is_not_yet_overdue() {
         // Bucketing is by date: 09:00 today is still "Today" all day long.
         let today = today();
-        let early = today.and_hms_opt(0, 1, 0);
+        let early = Some(today.at(0, 1, 0, 0));
         assert_eq!(due_bucket(early, today), DueBucket::Today);
-        let late = today.and_hms_opt(23, 59, 0);
+        let late = Some(today.at(23, 59, 0, 0));
         assert_eq!(due_bucket(late, today), DueBucket::Today);
     }
 
@@ -2178,7 +2165,7 @@ mod tests {
 
     #[test]
     fn today_is_read_leniently() {
-        let read = |json: &str| -> Option<NaiveDate> {
+        let read = |json: &str| -> Option<Date> {
             serde_json::from_str::<TaskQuery>(json)
                 .expect("a malformed today never fails the query")
                 .today
@@ -2405,7 +2392,7 @@ mod tests {
 
     // ---- grid mode ------------------------------------------------------------
 
-    fn grid_query(from: NaiveDate, to: NaiveDate) -> TaskQuery {
+    fn grid_query(from: Date, to: Date) -> TaskQuery {
         TaskQuery {
             mode: TaskMode::Grid,
             from: Some(from),
@@ -2421,7 +2408,7 @@ mod tests {
     }
 
     /// A periodic index holding one day note per `(url_path, date)`.
-    fn day_notes(notes: &[(&str, NaiveDate)]) -> PeriodicIndex {
+    fn day_notes(notes: &[(&str, Date)]) -> PeriodicIndex {
         PeriodicIndex::build(
             notes
                 .iter()
@@ -2461,20 +2448,20 @@ mod tests {
         let (start, end) = grid_range(Some(day(2026, 1, 1)), Some(day(2026, 12, 31)), today);
         assert_eq!(start, day(2026, 1, 1));
         assert_eq!(
-            (end - start).num_days() + 1,
+            i64::from((end - start).get_days()) + 1,
             i64::from(MAX_GRID_DAYS),
             "at most 62 days"
         );
         // A 42-day month grid is untouched.
-        let six_weeks = day(2026, 9, 28) + chrono::Days::new(41);
+        let six_weeks = day(2026, 9, 28) + 41.days();
         assert_eq!(
             grid_range(Some(day(2026, 9, 28)), Some(six_weeks), today),
             (day(2026, 9, 28), six_weeks)
         );
-        // No overflow at the end of chrono's range.
+        // No overflow at the end of jiff's range.
         assert_eq!(
-            grid_range(Some(NaiveDate::MAX), None, today),
-            (NaiveDate::MAX, NaiveDate::MAX)
+            grid_range(Some(Date::MAX), None, today),
+            (Date::MAX, Date::MAX)
         );
     }
 
@@ -2687,16 +2674,16 @@ mod tests {
     #[test]
     fn grid_limit_is_spread_across_the_days_not_spent_in_date_order() {
         let first = day(2026, 7, 27);
-        let body: String = (0..42u64)
+        let body: String = (0..42i64)
             .flat_map(|offset| {
-                let date = first + chrono::Days::new(offset);
+                let date = first + offset.days();
                 (0..20).map(move |n| format!("- [ ] task {n} @due({date})\n"))
             })
             .collect();
         let files = vec![file("/busy/", "busy.md", None, &body)];
         let q = TaskQuery {
             limit: 500,
-            ..grid_query(first, first + chrono::Days::new(41))
+            ..grid_query(first, first + 41.days())
         };
         let response = run_grid_query(&files, &q, today(), None);
         assert_eq!(response.days.len(), 42);
@@ -3053,8 +3040,7 @@ mod tests {
         /// A task line with a random status and a random mix of the three dates,
         /// all within a few weeks of `today()`.
         fn task_line() -> impl Strategy<Value = String> {
-            let date = (0u64..40)
-                .prop_map(|offset| (day(2026, 7, 20) + chrono::Days::new(offset)).to_string());
+            let date = (0i64..40).prop_map(|offset| (day(2026, 7, 20) + offset.days()).to_string());
             (
                 prop_oneof![Just(' '), Just('x'), Just('-')],
                 proptest::option::of(date.clone()),
@@ -3081,16 +3067,16 @@ mod tests {
             #[test]
             fn every_placed_task_sits_on_its_placement_date_inside_the_range(
                 lines in proptest::collection::vec(task_line(), 0..30),
-                start in 0u64..30,
-                len in 0u64..80,
+                start in 0i64..30,
+                len in 0i64..80,
             ) {
                 let body = lines.join("\n");
                 let files = vec![file("/n/", "n.md", None, &body)];
-                let from = day(2026, 7, 20) + chrono::Days::new(start);
-                let q = grid_query(from, from + chrono::Days::new(len));
+                let from = day(2026, 7, 20) + start.days();
+                let q = grid_query(from, from + len.days());
                 let response = run_grid_query(&files, &q, today(), None);
                 let (from, to) = (response.from, response.to);
-                prop_assert!((to - from).num_days() < i64::from(MAX_GRID_DAYS));
+                prop_assert!(i64::from((to - from).get_days()) < i64::from(MAX_GRID_DAYS));
 
                 let mut expected = 0usize;
                 for task in &files[0].tasks {
@@ -3106,7 +3092,7 @@ mod tests {
                 let counted: u32 = response.days.values().map(|d| d.open + d.done).sum();
                 prop_assert_eq!(counted as usize, expected);
                 for (date, d) in &response.days {
-                    let date: NaiveDate = date.parse().expect("ISO key");
+                    let date: Date = date.parse().expect("ISO key");
                     prop_assert!((from..=to).contains(&date));
                     prop_assert!(d.tasks.iter().all(|t| t.hit.task.status != TaskStatus::Canceled));
                     let key = |t: &GridTaskHit| {

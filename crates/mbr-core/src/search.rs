@@ -20,10 +20,11 @@
 
 use std::sync::Arc;
 
-use chrono::{NaiveDate, TimeZone};
 use grep_regex::RegexMatcherBuilder;
 use grep_searcher::sinks::UTF8;
 use grep_searcher::{BinaryDetection, SearcherBuilder};
+use jiff::civil::Date;
+use jiff::tz::TimeZone;
 use nucleo_matcher::pattern::{CaseMatching, Normalization, Pattern};
 use nucleo_matcher::{Config, Matcher, Utf32Str};
 use serde::{Deserialize, Deserializer, Serialize};
@@ -236,7 +237,7 @@ pub enum DateField {
 /// Serialized `{"date": "2026-10-31", "field": "modified"}`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct MatchedDate {
-    pub date: NaiveDate,
+    pub date: Date,
     pub field: DateField,
 }
 
@@ -260,7 +261,7 @@ struct DateFacet {
 }
 
 impl DateFacet {
-    fn matches<Tz: TimeZone>(&self, file: &FileDates<'_>, tz: &Tz) -> Option<MatchedDate> {
+    fn matches(&self, file: &FileDates<'_>, tz: &TimeZone) -> Option<MatchedDate> {
         let by_timestamp = |secs: Option<u64>, field: DateField| {
             let secs = secs.filter(|&s| self.instants.contains(s))?;
             let date = note_date(None, secs, tz)?;
@@ -293,14 +294,14 @@ impl DateFacet {
 /// Birthtime and mtime become dates in `tz` (the server's local zone). The
 /// request's `today` is the reader's date; only the client knows it, which is
 /// why it sends one (design/calendar.md §6.3).
-struct FacetFilter<'q, Tz: TimeZone> {
+struct FacetFilter<'q> {
     text: Vec<(&'q str, &'q str)>,
     dates: Vec<DateFacet>,
-    tz: Tz,
+    tz: TimeZone,
 }
 
-impl<'q, Tz: TimeZone> FacetFilter<'q, Tz> {
-    fn new(facets: &'q [(String, String)], today: NaiveDate, tz: Tz) -> Self {
+impl<'q> FacetFilter<'q> {
+    fn new(facets: &'q [(String, String)], today: Date, tz: TimeZone) -> Self {
         let mut text = Vec::new();
         let mut dates = Vec::new();
         for (key, value) in facets {
@@ -365,12 +366,12 @@ impl<'q, Tz: TimeZone> FacetFilter<'q, Tz> {
 /// `today` from a request: a `YYYY-MM-DD` string; anything else is ignored
 /// (the server's date is used), so a malformed value cannot fail the search.
 /// Shared with [`crate::task_query::TaskQuery::today`].
-pub(crate) fn lenient_date<'de, D: Deserializer<'de>>(d: D) -> Result<Option<NaiveDate>, D::Error> {
+pub(crate) fn lenient_date<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Date>, D::Error> {
     let value = Option::<serde_json::Value>::deserialize(d)?;
     Ok(value
         .as_ref()
         .and_then(serde_json::Value::as_str)
-        .and_then(|s| NaiveDate::parse_from_str(s, "%Y-%m-%d").ok()))
+        .and_then(crate::dates::parse_ymd))
 }
 
 /// Build a `"Line {n}: {text}"` snippet for a content match, truncating the
@@ -444,7 +445,7 @@ pub struct SearchQuery {
     /// sends it: it is the only time-zone-correct "today". Absent or malformed
     /// → the server's local date.
     #[serde(default, deserialize_with = "lenient_date")]
-    pub today: Option<NaiveDate>,
+    pub today: Option<Date>,
 }
 
 fn default_limit() -> usize {
@@ -583,10 +584,9 @@ impl SearchEngine {
         // Parse the query to extract facets
         let parsed = parse_query(&query.q);
         // Facets are split and date expressions resolved once per query.
-        let today = query
-            .today
-            .unwrap_or_else(|| chrono::Local::now().date_naive());
-        let filter = FacetFilter::new(&parsed.facets, today, chrono::Local);
+        let now = jiff::ZonedDateTime::now();
+        let today = query.today.unwrap_or_else(|| now.date());
+        let filter = FacetFilter::new(&parsed.facets, today, now.time_zone().clone());
 
         let mut response = if parsed.is_empty() {
             // Early return for empty queries
@@ -618,11 +618,11 @@ impl SearchEngine {
     }
 
     /// [`Self::search`] for a non-empty query, its facets already split.
-    fn search_parsed<Tz: TimeZone>(
+    fn search_parsed(
         &self,
         query: &SearchQuery,
         parsed: &ParsedQuery,
-        filter: &FacetFilter<'_, Tz>,
+        filter: &FacetFilter<'_>,
         start: std::time::Instant,
     ) -> Result<SearchResponse, SearchError> {
         let mut all_results = Vec::new();
@@ -672,11 +672,11 @@ impl SearchEngine {
     }
 
     /// Search metadata (titles, paths, tags, frontmatter) using nucleo-matcher.
-    fn search_metadata<Tz: TimeZone>(
+    fn search_metadata(
         &self,
         query: &SearchQuery,
         parsed: &ParsedQuery,
-        filter: &FacetFilter<'_, Tz>,
+        filter: &FacetFilter<'_>,
     ) -> Result<Vec<SearchResult>, SearchError> {
         // Build pattern from terms only (facets are handled separately)
         let pattern = if parsed.terms.is_empty() {
@@ -718,11 +718,11 @@ impl SearchEngine {
     ///
     /// For each configured tag source, fuzzy-matches tag display values against
     /// the search pattern. Matching tags produce results pointing to their tag page URL.
-    fn search_tag_pages<Tz: TimeZone>(
+    fn search_tag_pages(
         &self,
         query: &SearchQuery,
         parsed: &ParsedQuery,
-        filter: &FacetFilter<'_, Tz>,
+        filter: &FacetFilter<'_>,
     ) -> Vec<SearchResult> {
         // Tag pages are global — skip when scoped to a folder. A tag page has
         // no date, so a date facet excludes it too.
@@ -948,11 +948,11 @@ impl SearchEngine {
     }
 
     /// Search file contents using grep-searcher.
-    fn search_content<Tz: TimeZone>(
+    fn search_content(
         &self,
         query: &SearchQuery,
         parsed: &ParsedQuery,
-        filter: &FacetFilter<'_, Tz>,
+        filter: &FacetFilter<'_>,
     ) -> Result<ContentHits, SearchError> {
         // Build regex pattern from terms (escape special characters for literal search)
         let search_terms = parsed.terms.join(" ");
@@ -1193,11 +1193,11 @@ impl SearchEngine {
     }
 
     /// Search other files (PDFs, text files) by path and extracted text.
-    fn search_other_files_metadata<Tz: TimeZone>(
+    fn search_other_files_metadata(
         &self,
         query: &SearchQuery,
         parsed: &ParsedQuery,
-        filter: &FacetFilter<'_, Tz>,
+        filter: &FacetFilter<'_>,
     ) -> Result<Vec<SearchResult>, SearchError> {
         // Build pattern from terms (substring facets don't apply to other
         // files - they have no frontmatter; date facets do, on their times)
@@ -2197,8 +2197,8 @@ mod tests {
 
     // ==================== Date facet tests ====================
 
-    fn date(s: &str) -> NaiveDate {
-        NaiveDate::parse_from_str(s, "%Y-%m-%d").expect("test date")
+    fn date(s: &str) -> Date {
+        crate::dates::parse_ymd(s).expect("test date")
     }
 
     fn query_on(q: &str, today: Option<&str>) -> SearchQuery {
@@ -2215,15 +2215,19 @@ mod tests {
 
     /// Set a file's mtime to noon local time on `day`.
     fn set_mtime(path: &std::path::Path, day: &str) {
-        let noon = chrono::Local
-            .from_local_datetime(&date(day).and_hms_opt(12, 0, 0).unwrap())
-            .earliest()
-            .unwrap();
+        let noon = date(day)
+            .at(12, 0, 0, 0)
+            .to_zoned_datetime(TimeZone::system())
+            .unwrap()
+            .timestamp();
         std::fs::File::options()
             .write(true)
             .open(path)
             .unwrap()
-            .set_modified(std::time::SystemTime::from(noon))
+            .set_modified(
+                std::time::SystemTime::UNIX_EPOCH
+                    + std::time::Duration::from_secs(noon.as_second().unsigned_abs()),
+            )
             .unwrap();
     }
 
@@ -2306,7 +2310,7 @@ mod tests {
     #[test]
     fn date_facet_falls_back_to_birthtime() {
         let (engine, _dir) = dated_engine();
-        let today = chrono::Local::now().date_naive().to_string();
+        let today = crate::dates::local_today().to_string();
         let response = engine
             .search(&query_on("date:today", Some(&today)))
             .unwrap();
@@ -2321,7 +2325,7 @@ mod tests {
     #[test]
     fn created_facet_reads_birthtime_not_the_note_date() {
         let (engine, _dir) = dated_engine();
-        let today = chrono::Local::now().date_naive().to_string();
+        let today = crate::dates::local_today().to_string();
         let response = engine
             .search(&query_on("created:today", Some(&today)))
             .unwrap();
@@ -2437,14 +2441,14 @@ mod tests {
     #[test]
     fn facet_filter_splits_date_and_substring_facets_once() {
         let parsed = parse_query("Date:2026 when:-30d date:draft created:2026-13 tags:x");
-        let filter = FacetFilter::new(&parsed.facets, date("2026-11-06"), chrono::Utc);
+        let filter = FacetFilter::new(&parsed.facets, date("2026-11-06"), TimeZone::UTC);
         assert_eq!(filter.dates.len(), 2);
         assert_eq!(
             filter.text,
             vec![("date", "draft"), ("created", "2026-13"), ("tags", "x")]
         );
         let parsed = parse_query("date:draft tags:x");
-        let filter = FacetFilter::new(&parsed.facets, date("2026-11-06"), chrono::Utc);
+        let filter = FacetFilter::new(&parsed.facets, date("2026-11-06"), TimeZone::UTC);
         assert!(!filter.has_dates());
     }
 

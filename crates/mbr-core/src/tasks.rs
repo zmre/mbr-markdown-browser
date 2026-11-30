@@ -105,7 +105,7 @@ use std::sync::{Arc, LazyLock};
 
 use papaya::HashMap as ConcurrentHashMap;
 
-use chrono::{NaiveDate, NaiveDateTime, NaiveTime};
+use jiff::civil::{Date, DateTime, Time};
 use regex::{Captures, Regex};
 use serde::{Deserialize, Serialize};
 
@@ -306,22 +306,22 @@ pub struct Task {
     pub tags: Vec<String>,
     /// `@due(...)` (or `📅`, `[due:: …]`, `DEADLINE:`), start-of-day when no
     /// time was given.
-    pub due: Option<NaiveDateTime>,
+    pub due: Option<DateTime>,
     /// Whether `due` carried an explicit time.
     pub due_has_time: bool,
     /// `⏳`, `[scheduled:: …]` or a `SCHEDULED:` planning line: when the task
     /// is planned to be worked on. Display and calendar placement only — it
     /// never feeds the `due` filter or the due buckets.
-    pub scheduled: Option<NaiveDateTime>,
+    pub scheduled: Option<DateTime>,
     /// Whether `scheduled` carried an explicit time.
     pub scheduled_has_time: bool,
     /// `@done(...)` (or `✅`, `[completion:: …]`), start-of-day when no time was
     /// given.
-    pub done: Option<NaiveDateTime>,
+    pub done: Option<DateTime>,
     /// Whether `done` carried an explicit time.
     pub done_has_time: bool,
     /// Trailing `> YYYY-MM-DD`: where this task was moved to.
-    pub moved_to: Option<NaiveDate>,
+    pub moved_to: Option<Date>,
 }
 
 /// Everything [`strip_annotations`] pulls out of a task's text.
@@ -332,23 +332,23 @@ pub struct Annotations {
     /// Tags without the leading `#`, original case, de-duplicated.
     pub tags: Vec<String>,
     /// `@due(...)`, `📅 …`, `[due:: …]` or a `DEADLINE:` planning line.
-    pub due: Option<NaiveDateTime>,
+    pub due: Option<DateTime>,
     /// Whether `due` carried an explicit time.
     pub due_has_time: bool,
     /// `⏳ …`, `[scheduled:: …]` or a `SCHEDULED:` planning line.
-    pub scheduled: Option<NaiveDateTime>,
+    pub scheduled: Option<DateTime>,
     /// Whether `scheduled` carried an explicit time.
     pub scheduled_has_time: bool,
     /// `@done(...)`, `✅ …` or `[completion:: …]`.
-    pub done: Option<NaiveDateTime>,
+    pub done: Option<DateTime>,
     /// Whether `done` carried an explicit time.
     pub done_has_time: bool,
     /// `❌ …` or `[cancelled:: …]`: the day a task was cancelled. Rendered as a
     /// chip only; it is not on [`Task`], since the checkbox alone decides the
     /// status and nothing downstream filters on it.
-    pub canceled_on: Option<NaiveDate>,
+    pub canceled_on: Option<Date>,
     /// Trailing `> YYYY-MM-DD`.
-    pub moved_to: Option<NaiveDate>,
+    pub moved_to: Option<Date>,
 }
 
 impl Annotations {
@@ -390,9 +390,9 @@ impl Task {
 
 /// Sets an empty date slot (and its has-time flag); a filled one is kept.
 fn fill(
-    slot: &mut Option<NaiveDateTime>,
+    slot: &mut Option<DateTime>,
     has_time: &mut bool,
-    (value, value_has_time): (NaiveDateTime, bool),
+    (value, value_has_time): (DateTime, bool),
 ) {
     if slot.is_none() {
         *slot = Some(value);
@@ -428,20 +428,20 @@ enum Notation {
 struct InlineDate {
     field: DateField,
     /// The datetime and whether it carried an explicit time.
-    at: (NaiveDateTime, bool),
+    at: (DateTime, bool),
 }
 
 /// An org / Logseq planning line's dates; see [`parse_planning_line`].
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Planning {
     /// `SCHEDULED: <…>`, and whether it carried a time.
-    pub scheduled: Option<(NaiveDateTime, bool)>,
+    pub scheduled: Option<(DateTime, bool)>,
     /// `DEADLINE: <…>` (the due date), and whether it carried a time.
-    pub deadline: Option<(NaiveDateTime, bool)>,
+    pub deadline: Option<(DateTime, bool)>,
 }
 
 /// A date slot and its has-time flag, as [`Planning::fill`] takes them.
-type DateSlot<'a> = (&'a mut Option<NaiveDateTime>, &'a mut bool);
+type DateSlot<'a> = (&'a mut Option<DateTime>, &'a mut bool);
 
 impl Planning {
     /// Fills whichever of the due and scheduled slots are still empty.
@@ -885,12 +885,10 @@ pub fn set_marker(line: &str, status: TaskStatus) -> Option<String> {
 /// # Examples
 ///
 /// ```
-/// use chrono::NaiveDate;
+/// use jiff::civil::date;
 /// use mbr_core::tasks::{TaskStatus, set_status};
 ///
-/// let now = NaiveDate::from_ymd_opt(2026, 8, 4)
-///     .and_then(|d| d.and_hms_opt(14, 32, 0))
-///     .unwrap();
+/// let now = date(2026, 8, 4).at(14, 32, 0, 0);
 ///
 /// let done = set_status("- [ ] write the report !!", TaskStatus::Done, Some(now)).unwrap();
 /// assert_eq!(done, "- [x] write the report !! @done(2026-08-04 14:32)");
@@ -903,7 +901,7 @@ pub fn set_marker(line: &str, status: TaskStatus) -> Option<String> {
 ///     "- [ ] write the report !!"
 /// );
 /// ```
-pub fn set_status(line: &str, status: TaskStatus, now: Option<NaiveDateTime>) -> Option<String> {
+pub fn set_status(line: &str, status: TaskStatus, now: Option<DateTime>) -> Option<String> {
     let rewritten = set_marker(line, status)?;
     let Some(now) = now else {
         return Some(rewritten);
@@ -953,12 +951,10 @@ pub struct PatchedSource {
 /// # Examples
 ///
 /// ```
-/// use chrono::NaiveDate;
+/// use jiff::civil::date;
 /// use mbr_core::tasks::{TaskStatus, patch_task_line};
 ///
-/// let now = NaiveDate::from_ymd_opt(2026, 8, 4)
-///     .and_then(|d| d.and_hms_opt(14, 32, 0))
-///     .unwrap();
+/// let now = date(2026, 8, 4).at(14, 32, 0, 0);
 /// let source = "# Notes\r\n- [ ] ship it\r\n- [ ] later\r\n";
 ///
 /// let patched =
@@ -974,7 +970,7 @@ pub fn patch_task_line(
     line_number: u32,
     expected: &str,
     status: TaskStatus,
-    now: Option<NaiveDateTime>,
+    now: Option<DateTime>,
 ) -> Result<PatchedSource, TaskPatchError> {
     if has_lone_carriage_return(source) {
         return Err(TaskPatchError::LoneCarriageReturn);
@@ -1048,7 +1044,7 @@ pub(crate) fn split_line_terminator(line: &str) -> (&str, &str) {
 
 /// Appends a done stamp in the line's own notation, unless a recognised done
 /// date is already there.
-fn with_done_stamp(content: &str, now: NaiveDateTime) -> String {
+fn with_done_stamp(content: &str, now: DateTime) -> String {
     if done_stamps(content).next().is_some() {
         return content.to_string();
     }
@@ -1056,9 +1052,9 @@ fn with_done_stamp(content: &str, now: NaiveDateTime) -> String {
     // stamp every time a task is re-completed.
     let trimmed = content.trim_end_matches([' ', '\t']);
     match stamp_notation(content) {
-        Notation::TasksEmoji => format!("{trimmed} ✅ {}", now.format("%Y-%m-%d")),
-        Notation::Dataview => format!("{trimmed} [completion:: {}]", now.format("%Y-%m-%d")),
-        Notation::Mbr => format!("{trimmed} @done({})", now.format(DONE_STAMP_FORMAT)),
+        Notation::TasksEmoji => format!("{trimmed} ✅ {}", now.strftime("%Y-%m-%d")),
+        Notation::Dataview => format!("{trimmed} [completion:: {}]", now.strftime("%Y-%m-%d")),
+        Notation::Mbr => format!("{trimmed} @done({})", now.strftime(DONE_STAMP_FORMAT)),
     }
 }
 
@@ -1484,10 +1480,10 @@ fn recognise(caps: &Captures<'_>) -> Option<InlineDate> {
             "❌" => DateField::Canceled,
             _ => DateField::Ignored,
         };
-        let date = NaiveDate::parse_from_str(group(caps, "edate")?, "%Y-%m-%d").ok()?;
+        let date = crate::dates::parse_ymd(group(caps, "edate")?)?;
         return Some(InlineDate {
             field,
-            at: (date.and_time(NaiveTime::MIN), false),
+            at: (date.to_datetime(Time::midnight()), false),
         });
     }
     let (key, value) = group(caps, "bkey")
@@ -1508,7 +1504,7 @@ fn recognise(caps: &Captures<'_>) -> Option<InlineDate> {
 
 /// A Dataview field value: the `@due` grammar ([`parse_datetime`]), plus the
 /// ISO spelling `YYYY-MM-DDTHH:MM` Dataview itself writes for a datetime.
-fn parse_dataview_datetime(value: &str) -> Option<(NaiveDateTime, bool)> {
+fn parse_dataview_datetime(value: &str) -> Option<(DateTime, bool)> {
     let value = value.trim();
     // An ASCII `T` at byte 10 means bytes 10 and 11 are both char boundaries.
     if value.as_bytes().get(10) == Some(&b'T') {
@@ -1579,13 +1575,13 @@ pub fn parse_planning_line(line: &str) -> Option<Planning> {
 }
 
 /// The inside of an org timestamp; see [`parse_planning_line`] for the grammar.
-fn parse_org_timestamp(stamp: &str) -> Option<(NaiveDateTime, bool)> {
+fn parse_org_timestamp(stamp: &str) -> Option<(DateTime, bool)> {
     let mut tokens = stamp.split_whitespace();
     let date = tokens.next()?;
     if date.len() != 10 || !date.is_ascii() {
         return None;
     }
-    let date = NaiveDate::parse_from_str(date, "%Y-%m-%d").ok()?;
+    let date = crate::dates::parse_ymd(date)?;
     let mut time = None;
 
     for token in tokens {
@@ -1604,8 +1600,8 @@ fn parse_org_timestamp(stamp: &str) -> Option<(NaiveDateTime, bool)> {
         time = Some(parse_clock(start)?);
     }
     Some(match time {
-        Some(clock) => (date.and_time(clock), true),
-        None => (date.and_time(NaiveTime::MIN), false),
+        Some(clock) => (date.to_datetime(clock), true),
+        None => (date.to_datetime(Time::midnight()), false),
     })
 }
 
@@ -1621,14 +1617,14 @@ fn is_org_repeater(token: &str) -> bool {
 }
 
 /// `H:MM` or `HH:MM`, 24-hour.
-fn parse_clock(text: &str) -> Option<NaiveTime> {
+fn parse_clock(text: &str) -> Option<Time> {
     let (hour, minute) = text.split_once(':')?;
     let ascii_digits =
         |s: &str| !s.is_empty() && s.len() <= 2 && s.bytes().all(|b| b.is_ascii_digit());
     if !ascii_digits(hour) || minute.len() != 2 || !ascii_digits(minute) {
         return None;
     }
-    NaiveTime::from_hms_opt(hour.parse().ok()?, minute.parse().ok()?, 0)
+    crate::dates::hm(hour.parse().ok()?, minute.parse().ok()?)
 }
 
 /// Strips trailing `> YYYY-MM-DD` / `< YYYY-MM-DD` markers, recording the `>`
@@ -1644,9 +1640,7 @@ fn strip_trailing_move(text: &str, annotations: &mut Annotations) -> String {
     while ends_with_digit_ignoring_blanks(rest)
         && let Some(caps) = TRAILING_MOVE.captures(rest)
     {
-        let Some(date) =
-            group(&caps, "date").and_then(|d| NaiveDate::parse_from_str(d, "%Y-%m-%d").ok())
-        else {
+        let Some(date) = group(&caps, "date").and_then(crate::dates::parse_ymd) else {
             // Digit-shaped but not a real date (`2026-13-45`): leave it alone.
             break;
         };
@@ -1768,16 +1762,16 @@ fn emoji_priority(token: &str) -> Option<TaskPriority> {
 ///
 /// Returns the datetime and whether an explicit time was present. Times are
 /// naive and local; a bare date is start-of-day.
-fn parse_datetime(value: &str) -> Option<(NaiveDateTime, bool)> {
+fn parse_datetime(value: &str) -> Option<(DateTime, bool)> {
     let caps = DATETIME.captures(value.trim())?;
-    let date = NaiveDate::from_ymd_opt(
+    let date = crate::dates::ymd(
         group(&caps, "y")?.parse().ok()?,
         group(&caps, "mo")?.parse().ok()?,
         group(&caps, "d")?.parse().ok()?,
     )?;
 
     let Some(hour_text) = group(&caps, "h") else {
-        return Some((date.and_time(NaiveTime::MIN), false));
+        return Some((date.to_datetime(Time::midnight()), false));
     };
     let hour: u32 = hour_text.parse().ok()?;
     let minute: u32 = group(&caps, "mi")?.parse().ok()?;
@@ -1794,10 +1788,7 @@ fn parse_datetime(value: &str) -> Option<(NaiveDateTime, bool)> {
         // `14:00 PM` is not a time anybody meant.
         Some(_) => return None,
     };
-    Some((
-        date.and_time(NaiveTime::from_hms_opt(hour24, minute, 0)?),
-        true,
-    ))
+    Some((date.to_datetime(crate::dates::hm(hour24, minute)?), true))
 }
 
 /// Number of leading lines occupied by frontmatter, or `0` when there is none.
@@ -1828,10 +1819,11 @@ mod tests {
     use super::*;
     use proptest::prelude::*;
 
-    /// Builds the `NaiveDateTime` a test expects, without `unwrap` noise.
-    fn dt(y: i32, m: u32, d: u32, h: u32, min: u32) -> NaiveDateTime {
-        NaiveDate::from_ymd_opt(y, m, d)
-            .and_then(|date| date.and_hms_opt(h, min, 0))
+    /// Builds the `DateTime` a test expects, without `unwrap` noise.
+    fn dt(y: i32, m: u32, d: u32, h: u32, min: u32) -> DateTime {
+        crate::dates::ymd(y, m, d)
+            .zip(crate::dates::hm(h, min))
+            .map(|(date, time)| date.to_datetime(time))
             .expect("test datetime is valid")
     }
 
@@ -1892,7 +1884,7 @@ mod tests {
         let task = parse("* [>] This task was moved to a specific date > 2026-08-04");
         assert_eq!(task.status, TaskStatus::Canceled);
         assert_eq!(task.text, "This task was moved to a specific date");
-        assert_eq!(task.moved_to, NaiveDate::from_ymd_opt(2026, 8, 4));
+        assert_eq!(task.moved_to, crate::dates::ymd(2026, 8, 4));
     }
 
     #[test]
@@ -2148,7 +2140,7 @@ mod tests {
     fn both_trailing_move_markers_on_one_line() {
         let task = parse("- [>] shuffled > 2026-08-04 < 2026-08-01");
         assert_eq!(task.text, "shuffled");
-        assert_eq!(task.moved_to, NaiveDate::from_ymd_opt(2026, 8, 4));
+        assert_eq!(task.moved_to, crate::dates::ymd(2026, 8, 4));
     }
 
     #[test]
@@ -2202,7 +2194,7 @@ mod tests {
     fn trailing_means_after_date_annotations_but_before_tags() {
         // Documented ordering: `@due(..)` is removed first, so the `>` is trailing.
         let with_due = parse("- [ ] moved @due(2026-08-05) > 2026-08-04");
-        assert_eq!(with_due.moved_to, NaiveDate::from_ymd_opt(2026, 8, 4));
+        assert_eq!(with_due.moved_to, crate::dates::ymd(2026, 8, 4));
         assert_eq!(with_due.text, "moved");
 
         // ...but a trailing tag means the `>` is no longer at the very end.
@@ -2383,7 +2375,7 @@ mod tests {
 
     /// The clock every stamping test is handed, so the expected strings can be
     /// written out literally.
-    fn stamp() -> NaiveDateTime {
+    fn stamp() -> DateTime {
         dt(2026, 8, 4, 14, 32)
     }
 
@@ -2480,7 +2472,7 @@ mod tests {
         assert_eq!(done, "- [x] shuffled > 2026-08-04 @done(2026-08-04 14:32)");
         let task = parse(&done);
         assert_eq!(task.text, "shuffled");
-        assert_eq!(task.moved_to, NaiveDate::from_ymd_opt(2026, 8, 4));
+        assert_eq!(task.moved_to, crate::dates::ymd(2026, 8, 4));
     }
 
     #[test]
@@ -2933,7 +2925,7 @@ mod tests {
         assert_eq!(ann.priority, TaskPriority::High);
         assert_eq!(ann.tags, ["work"]);
         assert_eq!(ann.due, Some(dt(2026, 8, 5, 0, 0)));
-        assert_eq!(ann.moved_to, NaiveDate::from_ymd_opt(2026, 8, 4));
+        assert_eq!(ann.moved_to, crate::dates::ymd(2026, 8, 4));
     }
 
     #[test]
@@ -3464,7 +3456,7 @@ mod tests {
 
     // ---- compatible notations (Obsidian Tasks, Dataview, org/Logseq) --------
 
-    fn day(y: i32, m: u32, d: u32) -> NaiveDateTime {
+    fn day(y: i32, m: u32, d: u32) -> DateTime {
         dt(y, m, d, 0, 0)
     }
 
@@ -3490,7 +3482,7 @@ mod tests {
 
         let (text, ann) = strip_annotations("drop it ❌ 2026-11-02");
         assert_eq!(text, "drop it");
-        assert_eq!(ann.canceled_on, NaiveDate::from_ymd_opt(2026, 11, 2));
+        assert_eq!(ann.canceled_on, crate::dates::ymd(2026, 11, 2));
         // The cancelled date never decides the status: the checkbox does.
         assert_eq!(
             parse("- [ ] drop it ❌ 2026-11-02").status,
@@ -3594,7 +3586,7 @@ mod tests {
         assert_eq!(task.done, Some(day(2026, 11, 1)));
 
         let (_, ann) = strip_annotations("x [cancelled:: 2026-11-02]");
-        assert_eq!(ann.canceled_on, NaiveDate::from_ymd_opt(2026, 11, 2));
+        assert_eq!(ann.canceled_on, crate::dates::ymd(2026, 11, 2));
     }
 
     #[test]

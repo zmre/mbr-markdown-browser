@@ -24,7 +24,7 @@ describe('doneChipFor', () => {
     })
   })
 
-  it('puts midnight and noon on the 12-hour clock the way chrono does', () => {
+  it('puts midnight and noon on the 12-hour clock the way the server does', () => {
     expect(doneChipFor('- [x] a @done(2026-08-04 00:00)')?.label).toBe('Aug 4, 12:00 AM')
     expect(doneChipFor('- [x] a @done(2026-08-04 12:00)')?.label).toBe('Aug 4, 12:00 PM')
   })

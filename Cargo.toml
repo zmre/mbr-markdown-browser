@@ -50,12 +50,6 @@ arc-swap = "1.7"
 # Editing feature: password/token hashing for the edit endpoint
 argon2 = "0.6"
 axum = { version = "0.8", features = ["http1", "http2", "json", "tokio", "tracing", "ws"] }
-# `serde` is needed so `tasks::Task`'s NaiveDateTime fields cross the HTTP boundary.
-chrono = { version = "0.4", default-features = false, features = [
-    "std",
-    "clock",
-    "serde",
-] }
 clap = { version = "4.5", features = ["derive"] }
 ffmpeg-next = "9.0" # Direct dep to control log level (suppress warnings from metadata crate)
 figment = { version = "0.10", features = ["toml", "env"] }
@@ -81,6 +75,17 @@ http-range-header = "0.4"
 # Image processing with minimal features (only needed formats)
 image = { version = "0.25.8", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 itertools = "0.15.0"
+# Dates and times. `serde`: `tasks::Task`'s `civil::DateTime` fields cross the
+# HTTP boundary. The system time zone comes from `/etc/localtime` and
+# `/usr/share/zoneinfo` on Unix (macOS, iOS and Linux alike); Windows has no
+# zoneinfo, so `tzdb-bundle-platform` bundles the tzdb there and only there.
+jiff = { version = "1.0", default-features = false, features = [
+    "std",
+    "serde",
+    "tz-system",
+    "tzdb-zoneinfo",
+    "tzdb-bundle-platform",
+] }
 lopdf = { version = "0.47", default-features = false, features = ["rayon"] }
 lru = "0.19"
 metadata = "0.1.13" # Requires ffmpeg for video/audio metadata extraction
@@ -382,9 +387,9 @@ uniffi = { workspace = true, features = ["cli"], optional = true }
 # The integration tests and benches name these directly; before the workspace
 # split they were this crate's own dependencies.
 [dev-dependencies]
-chrono.workspace = true
 criterion.workspace = true
 flate2.workspace = true
+jiff.workspace = true
 # `tests/pdf_export.rs` reads the exported PDF. Already a dependency of mbr-core.
 lopdf.workspace = true
 papaya.workspace = true
