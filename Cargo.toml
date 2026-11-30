@@ -87,7 +87,7 @@ metadata = "0.1.13" # Requires ffmpeg for video/audio metadata extraction
 # Content types for files served through a vault, as ServeFile guesses them.
 # Already in the tree at this version via tower-http.
 mime_guess = "2"
-notify = { version = "8.2", default-features = false, features = ["macos_fsevent"] }
+notify = { version = "9", default-features = false, features = ["macos_fsevent"] }
 nucleo-matcher = "0.3"
 # default-features = false drops the "serve" feature (actix-web + actix-files +
 # portpicker), which we never use and which drags in the C-built zstd-sys.

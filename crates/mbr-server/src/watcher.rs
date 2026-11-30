@@ -8,7 +8,7 @@
 
 use mbr_core::change_event::{BROADCAST_CAPACITY, ChangeEventType, FileChangeEvent};
 use mbr_core::repo::should_ignore;
-use notify::{Event, EventKind, RecursiveMode, Watcher as NotifyWatcher};
+use notify::{Event, EventKind, EventKindMask, RecursiveMode, Watcher as NotifyWatcher};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
@@ -142,12 +142,17 @@ impl FileWatcher {
         sender: broadcast::Sender<FileChangeEvent>,
     ) -> Result<Self, WatcherError> {
         let tx = sender;
-        // notify reports canonical paths — FSEvents and inotify both hand back
-        // the resolved inode's path — so the diff base has to be canonical too
-        // or every `diff_paths` below climbs *out* of the repo instead of
-        // staying inside it. With the root configured as `/tmp/notes`, an event
-        // for `/private/tmp/notes/x.md` diffs to `../../private/tmp/notes/x.md`,
-        // which breaks two things at once. The ignore checks would see the
+        // Every path is watched in canonical form, because event paths, the
+        // diff base and the index keys all have to agree. notify 9 reports an
+        // event under the path *as it was registered* (FSEvents resolves the
+        // stream root and maps each event back; inotify and Windows join onto
+        // the watched path), while the index is keyed by canonical paths
+        // (`Vault::key`). Watching the canonical root keeps those the same. If
+        // the diff base were not canonical, every `diff_paths` below would
+        // climb *out* of the repo instead of staying inside it: with the root
+        // configured as `/tmp/notes`, an event for `/private/tmp/notes/x.md`
+        // diffs to `../../private/tmp/notes/x.md`, which breaks two things at
+        // once. The ignore checks would see the
         // ancestors of the root again — the very components the repo-relative
         // matching in the callback exists to exclude — and `relative_path` would
         // carry the absolute path in disguise to every live-reload client,
@@ -176,12 +181,19 @@ impl FileWatcher {
         // `*.css` and `*.js` — so applied here they silently dropped every
         // stylesheet and script change, and live reload never saw one. Only
         // the hidden-name rule (editor swap files) still applies there.
+        //
+        // The template folder is watched canonical for the same reason the
+        // root is: notify 9 reports events under the registered path, so a
+        // template folder reached through a symlink (macOS `/tmp`, `/var`)
+        // would otherwise report paths that are not under `template_roots`,
+        // and its stylesheets would fall back under the ignore globs.
+        let template_folder: Option<PathBuf> = template_folder.map(|folder| {
+            folder
+                .canonicalize()
+                .unwrap_or_else(|_| folder.to_path_buf())
+        });
         let template_roots: Vec<PathBuf> = std::iter::once(base_dir.join(MBR_DIR))
-            .chain(template_folder.map(|folder| {
-                folder
-                    .canonicalize()
-                    .unwrap_or_else(|_| folder.to_path_buf())
-            }))
+            .chain(template_folder.clone())
             .collect();
 
         let tx_clone = tx.clone();
@@ -273,7 +285,12 @@ impl FileWatcher {
                     }
                 }
             },
-            notify::Config::default(),
+            // Only creations, removals and modifications: the callback drops
+            // every `Access` event anyway, and on inotify the default mask
+            // also asks the kernel for an `IN_OPEN` per file the server
+            // reads — every note at startup, every page render — which
+            // floods the callback and can overflow the inotify queue.
+            notify::Config::default().with_event_kinds(EventKindMask::CORE),
         )
         .map_err(WatcherError::WatcherInit)?;
 
@@ -292,9 +309,9 @@ impl FileWatcher {
         // Also watch template_folder if provided (for dev mode hot reload of templates/assets)
         if let Some(template_path) = template_folder {
             watcher
-                .watch(template_path, RecursiveMode::Recursive)
+                .watch(&template_path, RecursiveMode::Recursive)
                 .map_err(|e| WatcherError::WatchFailed {
-                    path: template_path.to_path_buf(),
+                    path: template_path.clone(),
                     source: e,
                 })?;
             info!(
@@ -713,5 +730,185 @@ mod tests {
             .await
             .expect("should receive file change event for custom.css from template folder");
         assert_eq!(change.event, ChangeEventType::Created);
+    }
+
+    /// Collects events until every path in `wanted` (repo-relative, `/`
+    /// separators) has been reported, or the timeout passes. Returns all of
+    /// them, in arrival order, so a test can assert on kinds and absences.
+    async fn collect_until_reported(
+        rx: &mut broadcast::Receiver<FileChangeEvent>,
+        wanted: &[&str],
+    ) -> Vec<FileChangeEvent> {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(WATCH_TIMEOUT_SECS);
+        let mut seen: Vec<FileChangeEvent> = Vec::new();
+        let reported = |seen: &[FileChangeEvent], w: &str| {
+            seen.iter().any(|e| e.relative_path.replace('\\', "/") == w)
+        };
+        while !wanted.iter().all(|w| reported(&seen, w)) {
+            match tokio::time::timeout_at(deadline, rx.recv()).await {
+                Ok(Ok(event)) => seen.push(event),
+                Ok(Err(broadcast::error::RecvError::Lagged(_))) => continue,
+                Ok(Err(broadcast::error::RecvError::Closed)) | Err(_) => break,
+            }
+        }
+        seen
+    }
+
+    /// notify 9 reports events under the path as it was *registered*. A
+    /// template folder reached through a symlink (every macOS temp dir is,
+    /// `/var` -> `/private/var`) must still be recognised as the template
+    /// folder, so its stylesheets escape the `*.css` ignore glob, and its
+    /// event paths must be canonical like every index key.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn test_watcher_template_folder_through_a_symlink_reports_canonical_paths() {
+        let temp_dir = TempDir::new().unwrap();
+        let base_path = temp_dir.path().join("notes");
+        let real_templates = temp_dir.path().join("real-templates");
+        fs::create_dir_all(&base_path).unwrap();
+        fs::create_dir_all(&real_templates).unwrap();
+        let link_templates = temp_dir.path().join("templates");
+        std::os::unix::fs::symlink(&real_templates, &link_templates).unwrap();
+
+        let ignore_globs = vec!["*.css".to_string()];
+        let (_watcher, mut rx) =
+            FileWatcher::new(&base_path, Some(&link_templates), &[], &ignore_globs, &[]).unwrap();
+        wait_until_live(&link_templates, &mut rx).await;
+
+        fs::write(link_templates.join("custom.css"), "a{}").unwrap();
+
+        let change = recv_matching(&mut rx, |e| e.path.ends_with("custom.css"))
+            .await
+            .unwrap_or_else(|seen| panic!("no event for the template stylesheet: {seen:?}"));
+        let canonical = real_templates.canonicalize().unwrap().join("custom.css");
+        assert_eq!(Path::new(&change.path), canonical);
+    }
+
+    /// An atomic save — write a hidden temp file, rename it over the note, as
+    /// mbr's own editor and vim do — must report the note itself, and nothing
+    /// for the hidden temp name.
+    ///
+    /// Windows reports a rename over an existing file as `Remove(note.md)`
+    /// followed by the rename's `To` side, which maps to `Modified`. The
+    /// server applies events in order and re-stats on `Modified`, so what
+    /// matters is the note's *last* event: it must not leave it deleted.
+    #[tokio::test]
+    async fn test_watcher_reports_an_atomic_save_at_the_note() {
+        let temp_dir = TempDir::new().unwrap();
+        let base_path = temp_dir.path();
+        fs::write(base_path.join("note.md"), "# Old").unwrap();
+        let (_watcher, mut rx) = FileWatcher::new(base_path, None, &[], &[], &[]).unwrap();
+        wait_until_live(base_path, &mut rx).await;
+
+        let temp = base_path.join(".note.md.mbr-tmp");
+        fs::write(&temp, "# New").unwrap();
+        fs::rename(&temp, base_path.join("note.md")).unwrap();
+
+        let is_note = |e: &FileChangeEvent| e.relative_path == "note.md";
+        let mut seen = collect_until_reported(&mut rx, &["note.md"]).await;
+        // A leading `Deleted` (Windows) is followed by the rename's `To`
+        // event; wait for it rather than judging the save half-way.
+        while seen
+            .iter()
+            .rev()
+            .find(|e| is_note(e))
+            .is_some_and(|e| e.event == ChangeEventType::Deleted)
+        {
+            match recv_matching(&mut rx, is_note).await {
+                Ok(event) => seen.push(event),
+                Err(more) => {
+                    seen.extend(more);
+                    break;
+                }
+            }
+        }
+        let last = seen.iter().rev().find(|e| is_note(e));
+        assert!(last.is_some(), "no event for note.md: {seen:?}");
+        assert!(
+            last.is_some_and(|e| matches!(
+                e.event,
+                ChangeEventType::Modified | ChangeEventType::Created
+            )),
+            "an atomic save left the note deleted: {seen:?}"
+        );
+        assert!(
+            !seen.iter().any(|e| e.relative_path.contains("mbr-tmp")),
+            "the hidden temp file was reported: {seen:?}"
+        );
+    }
+
+    /// A rename reports both names (notify gives each side its own event on
+    /// inotify, and both again in one `Both` event; FSEvents reports each
+    /// path), so the index drops the old note and picks up the new one.
+    #[tokio::test]
+    async fn test_watcher_reports_both_paths_of_a_rename() {
+        let temp_dir = TempDir::new().unwrap();
+        let base_path = temp_dir.path();
+        fs::create_dir_all(base_path.join("sub")).unwrap();
+        fs::write(base_path.join("old.md"), "# Note").unwrap();
+        let (_watcher, mut rx) = FileWatcher::new(base_path, None, &[], &[], &[]).unwrap();
+        wait_until_live(base_path, &mut rx).await;
+
+        fs::rename(base_path.join("old.md"), base_path.join("sub/new.md")).unwrap();
+
+        let seen = collect_until_reported(&mut rx, &["old.md", "sub/new.md"]).await;
+        for wanted in ["old.md", "sub/new.md"] {
+            assert!(
+                seen.iter()
+                    .any(|e| e.relative_path.replace('\\', "/") == wanted),
+                "no event for {wanted}: {seen:?}"
+            );
+        }
+        assert!(
+            seen.iter().all(|e| !e.relative_path.contains("..")),
+            "an event path left the repository: {seen:?}"
+        );
+    }
+
+    /// A rename inside a mount's target is reported at the link's location,
+    /// both names, never under the target's absolute path.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn test_watcher_translates_a_rename_inside_a_mount() {
+        let temp_dir = TempDir::new().unwrap();
+        let base_path = canonical_dir(temp_dir.path().join("notes"));
+        let target = canonical_dir(temp_dir.path().join("external"));
+        fs::write(target.join("a.md"), "# A").unwrap();
+        let location = base_path.join("ext");
+        std::os::unix::fs::symlink(&target, &location).unwrap();
+
+        let (watcher, mut rx) = FileWatcher::new(&base_path, None, &[], &[], &[]).unwrap();
+        watcher.watch_mounts(&[(
+            location.clone(),
+            mbr_core::vault::Mount {
+                location: mbr_core::vault::VaultPath::new("ext").unwrap(),
+                target: target.clone(),
+                is_dir: true,
+            },
+        )]);
+        wait_until_live(&target, &mut rx).await;
+
+        fs::rename(target.join("a.md"), target.join("b.md")).unwrap();
+
+        let seen = collect_until_reported(&mut rx, &["ext/a.md", "ext/b.md"]).await;
+        for wanted in ["ext/a.md", "ext/b.md"] {
+            assert!(
+                seen.iter().any(|e| e.relative_path == wanted),
+                "no event for {wanted}: {seen:?}"
+            );
+        }
+        let target_text = target.to_string_lossy();
+        assert!(
+            seen.iter()
+                .all(|e| !e.relative_path.contains("..") && !e.path.starts_with(&*target_text)),
+            "an event kept the mount target's path: {seen:?}"
+        );
+    }
+
+    /// Creates `path` and returns it canonical, as a scan would key it.
+    #[cfg(unix)]
+    fn canonical_dir(path: PathBuf) -> PathBuf {
+        fs::create_dir_all(&path).unwrap();
+        path.canonicalize().unwrap()
     }
 }
