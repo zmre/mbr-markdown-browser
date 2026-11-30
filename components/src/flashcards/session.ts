@@ -5,48 +5,118 @@
  *
  * Lazy chunk only — `ts-fsrs` must never reach the main bundle.
  *
+ * # Model: FSRS-7 (ts-fsrs 6)
+ *
+ * The scheduler is ts-fsrs 6's `DefaultScheduler` preset — FSRS-7 with its
+ * default 34 weights — with `allowModelOverride` off (below), built
+ * synchronously from the same pieces (`defineScheduler` + `FSRS7Model` + the preset's middleware list, in the
+ * preset's order, with the preset's config). `DefaultScheduler()` itself is
+ * async because it `import()`s the selected model at run time; in this
+ * chunk's single-file build (`codeSplitting: false`) that would inline every
+ * model from FSRS-3 to FSRS-7, and it would make the deck's first render wait
+ * on a promise for nothing. `session.test.ts` holds it to
+ * `DefaultScheduler({ enableFuzz: false, allowModelOverride: false })`, so a
+ * preset change in a later ts-fsrs shows up as a failing test.
+ *
+ * ts-fsrs 6 still offers FSRS-6 (`DefaultScheduler({ version: 'FSRS-6' })`, or
+ * `FSRS6Model` here); mbr took FSRS-7 on upgrading, which ts-fsrs's migration
+ * guide allows exactly when memory is rebuilt from the complete review history
+ * — which is the only way mbr ever builds it (next section).
+ *
  * # Replaying history instead of storing state
  *
  * Nothing but the review log is stored (in the note, as human-readable
  * `YYYY-MM-DD HH:MM - Rating` lines). A card's FSRS state — due date,
  * stability, difficulty — is recomputed on every open by feeding its sorted
- * history through `next()` from an empty card created at the first review.
- * That is exactly what `reschedule()` does internally, written as the loop
- * because the loop is the easier of the two to read and to test.
+ * history through `review()` from a new card created at the first review.
+ * So changing the model needs no migration: the same history simply replays
+ * to FSRS-7's schedule.
  *
  * # Determinism
  *
- * Fuzz is **off** (`enable_fuzz: false`, also ts-fsrs's default). With fuzz on,
- * intervals are jittered by a seed derived from the card's review count and
- * timing — deterministic in principle, but the jitter would make the same
- * history replay to a due date nobody can predict by reading it, and spread
- * across a whole deck it is exactly the "why is this due today?" puzzle a
- * plain-text log should not create. Everything else is ts-fsrs's default:
- * `request_retention` 0.9, short-term scheduling on, learning steps 1m/10m,
- * relearning step 10m.
+ * Fuzz is **off** (`enableFuzz: false`, also the preset's default). With fuzz
+ * on, intervals are jittered by a seed derived from the card's id and review
+ * count — and a replayed card gets a fresh random id on every open, so the
+ * same history would replay to a different due date each time.
+ *
+ * # Short steps kept (`allowModelOverride: false`)
+ *
+ * The one departure from the preset. By default FSRS-7 replaces the learning
+ * and relearning steps with its own short-term intervals whenever they are
+ * longer: a new card rated Good came back in ~5 days and Hard in ~14 hours,
+ * and a lapse (Again on a known card) in an hour or two — outside
+ * `LEARN_AHEAD_MS`, so it never came back in the session where it was
+ * missed. With the override off the steps stand — new card Again 1m, Hard
+ * 6m, Good 10m; relearning 10m — so lapses and new cards are practised again
+ * in the same sitting, as with FSRS-6, while FSRS-7 still sets every interval
+ * once a card graduates (and Easy on a new card, which skips the steps).
+ * Everything else is the preset's default: desired retention 0.9, short-term
+ * scheduling on, fractional-day intervals, maximum interval 36 500 days.
  */
+import { Rating as FsrsRating, State, dateChrono, defineScheduler } from 'ts-fsrs'
 import {
-  Rating as FsrsRating,
-  State,
-  createEmptyCard,
-  fsrs,
-  type Card,
-  type FSRS,
-  type Grade,
-} from 'ts-fsrs'
+  defaultLearningSteps,
+  defaultRelearningSteps,
+  DEFAULT_MAXIMUM_INTERVAL,
+  schedulerDesiredRetentionMiddleware,
+  schedulerFuzzingMiddleware,
+  schedulerLearningStepsMiddleware,
+  schedulerMaximumIntervalMiddleware,
+  schedulerMonotonicIntervalMiddleware,
+  schedulerScheduledDaysMiddleware,
+  schedulerStatsMiddleware,
+} from 'ts-fsrs/middlewares'
+import { FSRS7Model, migrateFSRS7Parameters } from 'ts-fsrs/models/fsrs-7'
 import type { HistoryEntry, Rating } from './history.js'
 import { shuffle, type Rng } from './random.js'
-
-export type { Card } from 'ts-fsrs'
 
 /**
  * A card whose next review falls within this window of now is shown again in
  * the same session, after the cards still waiting — Anki's "learn ahead"
  * limit, and the same 20 minutes. It is what makes a lapsed card's 10-minute
- * relearning step (or a new card's 1m/10m learning steps) happen *now* rather
- * than next time the deck is opened.
+ * relearning step (or a new card's 1m/6m/10m learning steps) happen *now*
+ * rather than next time the deck is opened.
  */
 export const LEARN_AHEAD_MS = 20 * 60 * 1000
+
+/** `DefaultScheduler`'s FSRS-7 definition (ts-fsrs `src/scheduler/preset.ts`). */
+const SCHEDULER_DEFINITION = defineScheduler({ model: FSRS7Model, chrono: dateChrono }).use(
+  schedulerDesiredRetentionMiddleware,
+  schedulerFuzzingMiddleware,
+  schedulerStatsMiddleware,
+  schedulerScheduledDaysMiddleware,
+  schedulerLearningStepsMiddleware,
+  schedulerMaximumIntervalMiddleware,
+  schedulerMonotonicIntervalMiddleware
+)
+
+/** The scheduler every deck uses. */
+export function makeScheduler() {
+  return SCHEDULER_DEFINITION.create({
+    // `DefaultScheduler()`'s config for FSRS-7 with fuzz and the model
+    // override off (ts-fsrs `src/scheduler/default-scheduler.ts`), minus its
+    // `numRelearningSteps`, which only FSRS-6's parameter migration reads.
+    config: {
+      fractionalDays: true,
+      weights: migrateFSRS7Parameters(undefined),
+      enableShortTerm: true,
+      desiredRetention: 0.9,
+      learningSteps: [...defaultLearningSteps],
+      relearningSteps: [...defaultRelearningSteps],
+      graduatingInterval: undefined,
+      allowModelOverride: false,
+      enableFuzz: false,
+      maximumInterval: DEFAULT_MAXIMUM_INTERVAL,
+      clearStatsOnForget: undefined,
+    },
+  })
+}
+
+/** The deck's scheduler. */
+export type Scheduler = ReturnType<typeof makeScheduler>
+/** A card's scheduling state (`dueAt`, `stability`, `difficulty`, `state`, …). */
+export type Card = ReturnType<Scheduler['newCard']>
+type Grade = typeof FsrsRating.Again | typeof FsrsRating.Hard | typeof FsrsRating.Good | typeof FsrsRating.Easy
 
 const GRADES: Readonly<Record<Rating, Grade>> = {
   again: FsrsRating.Again,
@@ -55,39 +125,53 @@ const GRADES: Readonly<Record<Rating, Grade>> = {
   easy: FsrsRating.Easy,
 }
 
-/** The scheduler every deck uses. */
-export function makeScheduler(): FSRS {
-  return fsrs({ enable_fuzz: false, enable_short_term: true })
-}
-
-/** A card's FSRS state after its whole history, or `null` for a new card. */
-export function replay(scheduler: FSRS, history: readonly HistoryEntry[]): Card | null {
+/**
+ * A card's FSRS state after its whole history, or `null` for a new card.
+ *
+ * Replayed oldest first whatever order `history` is in: the scheduler refuses
+ * a review older than the one before it (negative elapsed time), and a
+ * hand-edited note can hold its lines in any order. Reviews at the same
+ * minute are fine (zero elapsed time).
+ */
+export function replay(scheduler: Scheduler, history: readonly HistoryEntry[]): Card | null {
   if (history.length === 0) return null
-  let card = createEmptyCard(history[0].at)
-  for (const entry of history) {
-    card = scheduler.next(card, entry.at, GRADES[entry.rating]).card
+  const sorted = [...history].sort((a, b) => a.at.getTime() - b.at.getTime())
+  let card = scheduler.newCard({ now: sorted[0].at })
+  for (const entry of sorted) {
+    card = scheduler.review({ card, grade: GRADES[entry.rating], now: entry.at }).card
   }
   return card
 }
 
 /** When each rating would make `card` due again, if given `now`. */
 export function previewDue(
-  scheduler: FSRS,
+  scheduler: Scheduler,
   card: Card | null,
   now: Date
 ): Readonly<Record<Rating, Date>> {
-  const preview = scheduler.repeat(card ?? createEmptyCard(now), now)
-  return {
-    again: preview[FsrsRating.Again].card.due,
-    hard: preview[FsrsRating.Hard].card.due,
-    good: preview[FsrsRating.Good].card.due,
-    easy: preview[FsrsRating.Easy].card.due,
+  const due: Partial<Record<Rating, Date>> = {}
+  for (const result of scheduler.preview({ card: card ?? scheduler.newCard({ now }), now })) {
+    for (const rating of Object.keys(GRADES) as Rating[]) {
+      if (GRADES[rating] === result.grade) due[rating] = result.card.dueAt
+    }
   }
+  return due as Record<Rating, Date>
 }
 
 /** The state of `card` after `rating` at `now`. */
-export function rate(scheduler: FSRS, card: Card | null, rating: Rating, now: Date): Card {
-  return scheduler.next(card ?? createEmptyCard(now), now, GRADES[rating]).card
+export function rate(scheduler: Scheduler, card: Card | null, rating: Rating, now: Date): Card {
+  return scheduler.review({ card: card ?? scheduler.newCard({ now }), grade: GRADES[rating], now }).card
+}
+
+/**
+ * Probability of recalling `card` at `now` (0–1): the model's forgetting
+ * curve over the (fractional) days since its last review. A card never
+ * reviewed is certain, as in ts-fsrs 5's `get_retrievability`.
+ */
+export function retrievability(scheduler: Scheduler, card: Card, now: Date): number {
+  if (!card.lastReviewAt) return 1
+  const elapsed = Math.max(0, scheduler.chrono.difference(card.lastReviewAt, now))
+  return scheduler.model.forgettingCurve(card, elapsed)
 }
 
 /** Compact interval for a rating button: `1m`, `10m`, `3h`, `4d`, `2.5mo`, `1.2y`. */
@@ -144,7 +228,7 @@ export interface SessionPlan {
  * `rng` is `Math.random` in the deck and seeded in tests.
  */
 export function planSession(
-  scheduler: FSRS,
+  scheduler: Scheduler,
   states: readonly (Card | null)[],
   now: Date,
   rng: Rng
@@ -155,15 +239,15 @@ export function planSession(
   states.forEach((card, index) => {
     if (!card) {
       fresh.push(index)
-    } else if (card.due.getTime() <= now.getTime()) {
+    } else if (card.dueAt.getTime() <= now.getTime()) {
       due.push({
         index,
-        retrievability: scheduler.get_retrievability(card, now, false),
-        due: card.due.getTime(),
+        retrievability: retrievability(scheduler, card, now),
+        due: card.dueAt.getTime(),
         tie: rng(),
       })
-    } else if (!nextDue || card.due.getTime() < nextDue.getTime()) {
-      nextDue = card.due
+    } else if (!nextDue || card.dueAt.getTime() < nextDue.getTime()) {
+      nextDue = card.dueAt
     }
   })
   due.sort((a, b) => a.retrievability - b.retrievability || a.due - b.due || a.tie - b.tie)
@@ -176,7 +260,7 @@ export function planSession(
 
 /** True when a just-rated card should come round again this session. */
 export function dueThisSession(card: Card, now: Date): boolean {
-  return card.due.getTime() - now.getTime() <= LEARN_AHEAD_MS
+  return card.dueAt.getTime() - now.getTime() <= LEARN_AHEAD_MS
 }
 
 /** `in 3 days`, `in 5 hours`, `tomorrow`, in the reader's locale. */
