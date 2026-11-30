@@ -414,9 +414,21 @@ minutes-long learning steps) is shown again later in the same session rather
 than in ten minutes' time, like Anki's "learn ahead". When nothing is due, the
 deck says when the next card is, and offers to review at random anyway.
 
-Scheduling uses FSRS's default parameters (90% target retention, 1-minute and
-10-minute learning steps, a 10-minute relearning step) with **fuzz off**, so the
-same history always produces the same schedule.
+Scheduling uses the FSRS-7 model with its default parameters (90% target
+retention), 1-minute and 10-minute learning steps and a 10-minute relearning
+step, with **fuzz off**, so the same history always produces the same schedule.
+mbr keeps those short steps as written: FSRS-7 would otherwise replace them
+with longer intervals of its own (a new card rated Good back in days, a
+forgotten card in an hour or two), and the card would not come back in the
+session where you missed it.
+
+> [!NOTE]
+> **Scheduling changed after mbr 0.7.5.** Up to 0.7.5 mbr scheduled with
+> FSRS-6 (ts-fsrs 5); later versions use FSRS-7 (ts-fsrs 6). The short steps
+> within a session are the same, but once a card leaves them FSRS-7 sets its
+> intervals, so they differ from before. Because nothing but the review
+> history is stored, there is nothing to migrate: your history replays to
+> FSRS-7's schedule the next time you open the deck, so some due dates move.
 
 ### When it is available
 
