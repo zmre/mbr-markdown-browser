@@ -5,7 +5,10 @@ description: Customize page structure
 
 # HTML Templates
 
-mbr uses [Tera](https://tera.netlify.app/) for templating. Customize any template by creating a file with the same name in your `.mbr/` folder.
+mbr uses [Tera 2](https://keats.github.io/tera/) for templating. Customize any template by creating a file with the same name in your `.mbr/` folder.
+
+> [!NOTE]
+> Templates written for mbr 0.7 and earlier used Tera 1. Most keep working; see [Upgrading templates to Tera 2](template-migration-tera2.md) for what changed.
 
 ## Template Files
 
@@ -163,6 +166,32 @@ The `subdirs` JSON array contains:
 {% include "_head.html" %}
 ```
 
+### Fallbacks
+
+`or` takes the first value that is set and truthy, and `?.` reads a field
+only when what is before it exists — reading a field of an undefined variable
+is otherwise an error:
+
+```html
+<h1>{{ title or current_dir_name or "Untitled" }}</h1>
+{% if taxonomy?.tags %}…{% endif %}
+```
+
+### Dates, JSON and other helpers
+
+Besides Tera's [built-in filters](https://keats.github.io/tera/docs/), mbr
+registers:
+
+| Helper | What it does |
+|--------|--------------|
+| `value \| date(format="%B %-d, %Y", timezone="Europe/Paris")` | Formats a date (see [Dates](template-migration-tera2.md#dates)) |
+| `now()`, `now(utc=true)`, `now(timestamp=true)` | The current time |
+| `value \| humandate` | `1855-10-30` → `October 30, 1855`; partial dates too |
+| `value \| json_encode` (`pretty=true`) | The value as JSON |
+| `text \| slugify` | The slug mbr gives a heading of that text (its `id`) |
+| `text \| urlencode` | Percent-encodes all but letters, digits and `/-_.~` |
+| `url(path=…)`, `icon(name=…)`, `host_head()` | Below |
+
 ### URLs
 
 `url(path=…)` writes the URL of a file in the repository, given relative to the repository root: `/images/logo.png` on the server, in the GUI and in QuickLook, and a path relative to the page in a static build, so a site published under a sub-path keeps working. It is the same as `{{ relative_root | default(value="/") | safe }}images/logo.png`, escaped once and with a readable `/`:
@@ -197,23 +226,37 @@ app's theme:
 
 ## Common Gotchas
 
-### Chained Defaults Don't Work
+### Use `or` for Fallbacks
+
+`default(value=…)` replaces only an *undefined* value, and the value it is
+given is evaluated first, so a chain of them fails as soon as one variable is
+missing. `or` does what a chain was meant to:
 
 ```html
-<!-- BAD: Fails if variable doesn't exist -->
-{{ title | default(value=current_dir_name) | default(value="") }}
+<!-- Fails if current_dir_name doesn't exist -->
+{{ title | default(value=current_dir_name) }}
 
-<!-- GOOD: Use conditionals -->
-{% if title %}{{ title }}{% elif current_dir_name %}{{ current_dir_name }}{% endif %}
+<!-- Works -->
+{{ title or current_dir_name or "" }}
 ```
 
 ### Check Variable Existence
+
+`{% if description %}` is false for a missing variable. A field of a missing
+variable is an error, though: write `{% if client?.name %}`, not
+`{% if client.name %}`, when `client` may be absent.
 
 ```html
 {% if description %}
   <meta name="description" content="{{ description }}">
 {% endif %}
 ```
+
+### `null` Prints Nothing
+
+A frontmatter value of `null` renders as an empty string (and `default` does
+not replace it: the variable exists). Inside a `<script>` or JSON block use
+`{{ value | json_encode | safe }}`, which writes `null`.
 
 ### JSON in JavaScript
 

@@ -9,12 +9,10 @@ use crate::errors::TemplateError;
 use crate::host_head::HostHead;
 use crate::markdown::SimpleMetadata;
 use crate::page_template::{PageTemplate, PageTemplateError};
-use crate::template_guard::{
-    CostFailureMemo, DEFAULT_TEMPLATE_OUTPUT_MAX_BYTES, RenderFailure, render_bounded,
-};
+use crate::template_guard::{CostFailureMemo, DEFAULT_TEMPLATE_OUTPUT_MAX_BYTES, render_bounded};
 use itertools::Itertools;
 use parking_lot::RwLock;
-use tera::{Context, Tera};
+use tera::{Context, Kwargs, State, Tera, TeraResult, Value};
 
 #[derive(Clone)]
 pub struct Templates {
@@ -30,17 +28,6 @@ pub struct Templates {
     /// the template or the note changes (see [`CostFailureMemo`]). Shared by
     /// clones, like the engine.
     cost_failures: Arc<CostFailureMemo>,
-}
-
-/// Returns true if `dir` contains at least one `.html` file at any depth.
-///
-/// Only called when zero templates loaded, so it costs nothing on the happy
-/// path.
-fn contains_html_file(dir: &Path) -> bool {
-    walkdir::WalkDir::new(dir)
-        .into_iter()
-        .filter_map(Result::ok)
-        .any(|entry| is_html_file(&entry))
 }
 
 /// Returns true when `entry` is a regular file with an `.html` extension.
@@ -99,8 +86,8 @@ fn nav_page_json(page: Option<&serde_json::Value>) -> String {
 /// Reads every `.html` file under `dir` as a `(template_name, contents)` pair,
 /// sorted by name so load order (and therefore warning order) is deterministic.
 ///
-/// Names mirror `Tera::load_from_glob`: the path relative to `dir`, with `\`
-/// unified to `/`. Unreadable files are warned about and skipped.
+/// The name is the path relative to `dir`, with `\` unified to `/`.
+/// Unreadable files are warned about and skipped.
 fn collect_user_templates(dir: &Path) -> Vec<(String, String)> {
     let mut templates: Vec<(String, String)> = walkdir::WalkDir::new(dir)
         .into_iter()
@@ -129,50 +116,43 @@ fn collect_user_templates(dir: &Path) -> Vec<(String, String)> {
     templates
 }
 
-/// Loads user templates one file at a time, skipping only the ones that fail.
+/// Adds `templates` to `tera` one file at a time, skipping only the ones that
+/// fail, and returns the names that loaded plus `(name, error)` for the rest.
 ///
-/// Cold path: only reached when the whole-glob load already failed, so the
-/// per-candidate `Tera` clone below costs nothing on a healthy repository.
-///
-/// Files are retried in passes because `add_raw_template` also validates
-/// `{% extends %}` chains — a child added before its parent fails the first
-/// time and succeeds once the parent is present. A failed `add_raw_template`
-/// leaves the offending template inserted (tera 1.20), which would poison every
-/// later add, so each attempt runs against a clone that is committed only on
-/// success. Templates skipped here fall back to the compiled-in defaults.
-fn load_tera_per_file(template_path: &Path) -> Tera {
-    let mut tera = crate::template_guard::new_engine();
-    let mut pending = collect_user_templates(template_path);
-
-    while !pending.is_empty() {
+/// Cold path: only reached when adding the whole set at once failed. Files
+/// are retried in passes because Tera checks `{% extends %}` and
+/// `{% include %}` targets when a template is added — a child added before
+/// its parent fails the first time and succeeds once the parent is present.
+/// A failed add leaves `tera` as it was (Tera 2 adds transactionally).
+fn add_templates_per_file(
+    tera: &mut Tera,
+    templates: Vec<(String, String)>,
+) -> (Vec<String>, Vec<(String, tera::Error)>) {
+    let mut loaded = Vec::new();
+    let mut pending = templates;
+    loop {
         let attempted = pending.len();
         let mut failed: Vec<(String, String, tera::Error)> = Vec::new();
-
         for (name, contents) in std::mem::take(&mut pending) {
-            let mut candidate = tera.clone();
-            match candidate.add_raw_template(&name, &contents) {
-                Ok(()) => tera = candidate,
+            match tera.add_raw_template(&name, &contents) {
+                Ok(()) => loaded.push(name),
                 Err(e) => failed.push((name, contents, e)),
             }
         }
-
         // No progress this pass means the remainder is genuinely broken rather
         // than merely out of dependency order.
-        if failed.len() == attempted {
-            for (name, _, e) in failed {
-                tracing::warn!(
-                    "Skipping malformed user template {}: {}. Using the built-in default instead.",
-                    name,
-                    e
-                );
-            }
-            break;
+        if failed.is_empty() || failed.len() == attempted {
+            let failed = failed.into_iter().map(|(n, _, e)| (n, e)).collect();
+            return (loaded, failed);
         }
-
         pending = failed.into_iter().map(|(n, c, _)| (n, c)).collect();
     }
+}
 
-    tera
+/// The first line of a Tera error: its message without the source excerpt
+/// and caret Tera 2 adds below it. For log lines; pages show the whole report.
+pub fn error_summary(message: &str) -> &str {
+    message.lines().next().unwrap_or_default()
 }
 
 impl Templates {
@@ -227,77 +207,62 @@ impl Templates {
     }
 
     /// Load Tera templates from the given path, with fallback to compiled defaults.
+    ///
+    /// The compiled-in defaults and the user's `.html` files are added as one
+    /// set (a user file replaces the default of the same name), because Tera 2
+    /// checks every `{% include %}`/`{% extends %}` target, filter and
+    /// function when a template is added: a `.mbr/index.html` that includes
+    /// the default `_nav.html` only loads beside it. If the set fails, the
+    /// defaults are loaded alone and the user's files added one by one, so a
+    /// malformed `.mbr/index.html` falls back to the default without
+    /// discarding a good `.mbr/_nav.html`.
     fn load_tera(
         template_path: &Path,
         host_head: Option<&HostHead>,
     ) -> Result<Tera, TemplateError> {
-        let source_desc = format!("{}", template_path.display());
-        let template_path_str = template_path
-            .to_str()
-            .ok_or(TemplateError::InvalidPathEncoding)?;
+        let user = collect_user_templates(template_path);
 
-        // Build the glob as a string with `/` separators rather than via
-        // `Path::join`. On Windows the joined form is
-        // `C:\notes\.mbr\**\*.html`, and globwalk (which Tera uses) treats `\`
-        // as an escape character, not a separator — so the pattern matches
-        // zero files and every user template override is silently ignored.
-        // Forward slashes work on all platforms. The rewrite is gated to
-        // Windows because `\` is a legal filename character on Unix.
-        #[cfg(windows)]
-        let glob_base = template_path_str.replace('\\', "/");
-        #[cfg(not(windows))]
-        let glob_base = template_path_str.to_string();
-        let globs = format!("{}/**/*.html", glob_base.trim_end_matches('/'));
-
-        // `Tera::new` parses the whole glob as one unit and returns `Err` if
-        // *any* file is malformed, so an unclosed `{% if %}` in a brand new
-        // `.mbr/index.html` used to discard a perfectly good `.mbr/_nav.html`
-        // too. Keep the glob as the fast path and degrade to per-file loading,
-        // which skips only the files that actually fail.
-        let mut tera = Tera::new(&globs).unwrap_or_else(|e| {
-            tracing::warn!(
-                "Failed to load user templates from {} as a set: {}. Retrying per file so one \
-                 malformed template does not discard the others.",
-                source_desc,
-                e
-            );
-            load_tera_per_file(template_path)
-        });
-
-        // `Tera::new` *succeeds* with an empty template set when the glob
-        // matches nothing, so a malformed pattern produces no error at all —
-        // which is exactly what hid the Windows separator bug above. Only walk
-        // the folder in the already-degenerate zero-template case, and only
-        // complain when there really are `.html` files being missed (a `.mbr/`
-        // containing just `config.toml` is perfectly normal).
-        if tera.get_template_names().next().is_none() && contains_html_file(template_path) {
-            tracing::warn!(
-                "No templates matched glob {} even though {} contains .html files. \
-                 Using built-in defaults; user template overrides will be ignored.",
-                globs,
-                source_desc
-            );
-        }
-
-        // Registered here so they survive `reload()` and the `Tera::default()`
-        // fallback above.
+        let mut tera = Tera::default();
+        // Registered before any template: Tera 2 refuses a template calling a
+        // function or filter it does not know yet.
         register_template_helpers(&mut tera);
         register_host_head(&mut tera, host_head);
 
-        let mut defaults_added: Vec<&'static str> = Vec::new();
-        for (name, tpl) in DEFAULT_TEMPLATES.iter() {
-            if tera.get_template(name).is_err() {
-                tracing::debug!("Adding default template {}", name);
-                tera.add_raw_template(name, tpl)
+        let whole_set = DEFAULT_TEMPLATES
+            .iter()
+            .map(|(name, source)| (*name, *source))
+            .chain(
+                user.iter()
+                    .map(|(name, source)| (name.as_str(), source.as_str())),
+            );
+        let user_loaded: Vec<String> = match tera.add_raw_templates(whole_set) {
+            Ok(()) => user.iter().map(|(name, _)| name.clone()).collect(),
+            Err(e) => {
+                tracing::warn!(
+                    "Failed to load user templates from {} as a set: {}. Retrying per file so \
+                     one malformed template does not discard the others.",
+                    template_path.display(),
+                    error_summary(&e.to_string())
+                );
+                tera.add_raw_templates(DEFAULT_TEMPLATES.iter().copied())
                     .map_err(|e| TemplateError::RenderFailed {
-                        template_name: name.to_string(),
+                        template_name: "built-in templates".to_string(),
                         source: e,
                     })?;
-                defaults_added.push(name);
+                let (loaded, failed) = add_templates_per_file(&mut tera, user.clone());
+                for (name, e) in failed {
+                    tracing::warn!(
+                        "Skipping malformed user template {}: {}. Using the built-in default \
+                         instead.",
+                        name,
+                        error_summary(&e.to_string())
+                    );
+                }
+                loaded
             }
-        }
+        };
 
-        register_mbr_aliases(&mut tera, template_path, &defaults_added);
+        register_mbr_aliases(&mut tera, &user, &user_loaded);
 
         Ok(tera)
     }
@@ -357,12 +322,12 @@ impl Templates {
         extra_context: HashMap<String, serde_json::Value>,
     ) -> Result<String, TemplateError> {
         let context = markdown_context(html, &frontmatter, &extra_context);
-        render_with_url_root(tera, "index.html", &context, &extra_context, output_limit).map_err(
-            |e| TemplateError::RenderFailed {
+        render_bounded(tera, "index.html", &context, output_limit).map_err(|e| {
+            TemplateError::RenderFailed {
                 template_name: "index.html".to_string(),
                 source: e.error,
-            },
-        )
+            }
+        })
     }
 
     /// Renders a note through its own page template (`template:` in its
@@ -470,9 +435,9 @@ impl Templates {
         };
 
         let mut skipped: Vec<(String, String)> = Vec::new();
-        let mut added: Vec<(String, &str)> = Vec::with_capacity(template.siblings.len() + 1);
+        let mut siblings: Vec<(String, String)> = Vec::with_capacity(template.siblings.len());
         for (name, source) in &template.siblings {
-            if base.get_template(name).is_ok() {
+            if base.contains_template(name) {
                 tracing::debug!(
                     "page template sibling {name} has the name of an mbr template; not registered"
                 );
@@ -484,13 +449,27 @@ impl Templates {
                 ));
                 continue;
             }
-            match tera::Template::new(name, None, source) {
-                Ok(_) => added.push((name.clone(), source.as_str())),
-                Err(e) => skipped.push((name.clone(), error_chain(&e))),
-            }
+            siblings.push((name.clone(), source.clone()));
         }
         let main_name = format!("/{}", template.path.as_str());
-        added.push((main_name.clone(), template.source.as_str()));
+
+        let mut tera = base.clone();
+        // Fast path: the siblings and the template as one set. Tera checks
+        // every include/extends target when a set is added, so a sibling that
+        // fails would sink the set; then the siblings go in one by one (a bad
+        // one is skipped and named if the template's own error mentions it)
+        // and the template after them.
+        let whole_set = siblings
+            .iter()
+            .map(|(name, source)| (name.as_str(), source.as_str()))
+            .chain(std::iter::once((
+                main_name.as_str(),
+                template.source.as_str(),
+            )));
+        if tera.add_raw_templates(whole_set).is_err() {
+            let (_, failed) = add_templates_per_file(&mut tera, siblings);
+            skipped.extend(failed.into_iter().map(|(name, e)| (name, error_chain(&e))));
+        }
 
         let explain = |e: &tera::Error| {
             let mut message = error_chain(e);
@@ -503,8 +482,9 @@ impl Templates {
         };
 
         // A failure that names a sibling which is not downloaded is that
-        // sibling's absence, not a broken template: the caller may fetch it
-        // and try again.
+        // sibling's absence (Tera reports a missing include or parent when
+        // the template is added), not a broken template: the caller may fetch
+        // it and try again.
         let fail = |e: tera::Error| {
             let message = explain(&e);
             let files: Vec<_> = template
@@ -523,20 +503,22 @@ impl Templates {
             }
         };
 
-        let mut tera = base.clone();
-        tera.add_raw_templates(added)
-            .map_err(|e| (fail(e), false))?;
+        if !tera.contains_template(&main_name) {
+            tera.add_raw_template(&main_name, &template.source)
+                .map_err(|e| (fail(e), false))?;
+        }
 
         let context = markdown_context(html, &frontmatter, &extra_context);
-        render_with_url_root(&tera, &main_name, &context, &extra_context, output_limit)
+        render_bounded(&tera, &main_name, &context, output_limit)
             .map_err(|e| (fail(e.error), e.over_budget))
     }
 }
 
 /// Whether Tera's error `message` names the template `name` as a whole file
-/// name — `'lines.html'`, `'[lines.html]'` (an include's candidate list),
-/// `"lines.html"` — and not as part of a longer one (`data.html` does not
-/// name `a.html`).
+/// name — ``Unknown template `lines.html` `` (a missing include, reported
+/// when the template is added), `'lines.html'`, `--> lines.html:3:7` (the
+/// file an error points into) — and not as part of a longer one (`data.html`
+/// does not name `a.html`).
 fn names_template(message: &str, name: &str) -> bool {
     let is_name_char = |c: char| c.is_alphanumeric() || matches!(c, '-' | '_' | '.' | '/');
     message.match_indices(name).any(|(at, _)| {
@@ -589,7 +571,7 @@ fn markdown_context(
         // which also folds in `type` — so it has to be inserted even when the
         // frontmatter carries no `style` key at all.
         if k != "style" {
-            context.insert(k, v);
+            context.insert(k.clone(), v);
         }
     });
     let body_class = with_companion_class(
@@ -603,7 +585,7 @@ fn markdown_context(
     }
     // Add extra context (breadcrumbs, current_dir_name, etc.)
     extra_context.iter().for_each(|(k, v)| {
-        context.insert(k, v);
+        context.insert(k.clone(), v);
     });
     context.insert("markdown", html);
     context.insert("frontmatter_json", &frontmatter_json);
@@ -654,14 +636,14 @@ impl Templates {
     ) -> Result<String, TemplateError> {
         let mut context = Context::new();
         context_data.iter().for_each(|(k, v)| {
-            context.insert(k, v);
+            context.insert(k.clone(), v);
         });
-        render_with_url_root(tera, template_name, &context, &context_data, output_limit).map_err(
-            |e| TemplateError::RenderFailed {
+        render_bounded(tera, template_name, &context, output_limit).map_err(|e| {
+            TemplateError::RenderFailed {
                 template_name: template_name.to_string(),
                 source: e.error,
-            },
-        )
+            }
+        })
     }
 
     pub fn render_section(
@@ -777,14 +759,45 @@ impl Templates {
 /// `--MM-DD`) and returns unparseable text unchanged. Non-string values
 /// (numbers, bools, null, arrays, objects) are returned as-is so the filter
 /// never errors — a YAML `born: 1898` arrives as a number and reads fine.
-fn humandate_filter(
-    value: &serde_json::Value,
-    _args: &HashMap<String, serde_json::Value>,
-) -> tera::Result<serde_json::Value> {
-    match value {
-        serde_json::Value::String(s) => Ok(serde_json::Value::String(humanize_date(s))),
-        other => Ok(other.clone()),
+fn humandate_filter(value: Value, _: Kwargs, _: &State) -> Value {
+    match value.as_str() {
+        Some(text) => Value::from(humanize_date(text)),
+        None => value,
     }
+}
+
+/// Tera `json_encode`: the value as JSON (`pretty=true` indents it), as in
+/// Tera 1. Escaped like any other output; `| safe` it inside a `<script>`
+/// only for data whose strings cannot hold `</script>`.
+fn json_encode_filter(value: Value, kwargs: Kwargs, _: &State) -> TeraResult<String> {
+    let pretty = kwargs.get::<bool>("pretty")?.unwrap_or(false);
+    let encoded = if pretty {
+        serde_json::to_string_pretty(&value)
+    } else {
+        serde_json::to_string(&value)
+    };
+    encoded.map_err(|e| tera::Error::message(format!("Filter `json_encode`: {e}")))
+}
+
+/// Tera `slugify`: mbr's own slug, the one heading anchors use
+/// ([`crate::markdown::slugify`]), so `{{ heading | slugify }}` links to the
+/// heading's `id`.
+fn slugify_filter(value: &str, _: Kwargs, _: &State) -> String {
+    crate::markdown::slugify(value)
+}
+
+/// What Tera 1's `urlencode` left alone besides ASCII letters and digits.
+const URLENCODE_KEEP: &percent_encoding::AsciiSet = &percent_encoding::NON_ALPHANUMERIC
+    .remove(b'/')
+    .remove(b'-')
+    .remove(b'_')
+    .remove(b'.')
+    .remove(b'~');
+
+/// Tera `urlencode`: percent-encodes everything but ASCII letters, digits
+/// and `/-_.~`, as Tera 1 did — for a path or a query value.
+fn urlencode_filter(value: &str, _: Kwargs, _: &State) -> String {
+    percent_encoding::utf8_percent_encode(value, URLENCODE_KEEP).to_string()
 }
 
 /// Builds the `<body>` class list from the `type` and `style` frontmatter keys.
@@ -880,11 +893,20 @@ fn collapse_dashes(slug: &str) -> String {
 ///   template draws the same artwork as the components.
 /// - `url(path=…)` writes a site URL for the page being rendered (see
 ///   [`site_url`]).
+/// - `date`/`now()` ([`crate::template_date`]) and `json_encode`,
+///   `slugify`, `urlencode`: Tera 1 built-ins Tera 2 no longer ships.
+///
+/// Every engine must call this before adding templates: Tera 2 refuses a
+/// template that calls a filter or function it does not know.
 pub fn register_template_helpers(tera: &mut Tera) {
     crate::template_guard::harden(tera);
     tera.register_filter("humandate", humandate_filter);
+    tera.register_filter("json_encode", json_encode_filter);
+    tera.register_filter("slugify", slugify_filter);
+    tera.register_filter("urlencode", urlencode_filter);
+    crate::template_date::register(tera);
     tera.register_function("icon", crate::icons::icon_function);
-    tera.register_function("url", UrlFunction);
+    tera.register_function("url", url_function);
     register_host_head(tera, None);
 }
 
@@ -893,25 +915,13 @@ pub fn register_template_helpers(tera: &mut Tera) {
 /// same in a static build, QuickLook or `mbr -o`, which have no host.
 fn register_host_head(tera: &mut Tera, host_head: Option<&HostHead>) {
     let markup: Arc<str> = host_head.map_or_else(|| Arc::from(""), |head| Arc::from(head.html()));
-    tera.register_function(HOST_HEAD_FUNCTION, HostHeadFunction(markup));
+    tera.register_function(HOST_HEAD_FUNCTION, move |_: Kwargs, _: &State| {
+        Value::safe_string(&markup)
+    });
 }
 
 /// The Tera function `_head.html` calls for the host's markup.
 pub const HOST_HEAD_FUNCTION: &str = "host_head";
-
-/// Tera `host_head()`: the embedding host's head markup ([`HostHead`]),
-/// already validated and marked safe.
-struct HostHeadFunction(Arc<str>);
-
-impl tera::Function for HostHeadFunction {
-    fn call(&self, _args: &HashMap<String, serde_json::Value>) -> tera::Result<serde_json::Value> {
-        Ok(serde_json::Value::String(self.0.to_string()))
-    }
-
-    fn is_safe(&self) -> bool {
-        true
-    }
-}
 
 /// The template variable holding a note's lossless frontmatter.
 pub const FRONTMATTER_VARIABLE: &str = "frontmatter";
@@ -926,50 +936,44 @@ pub const MBR_TEMPLATE_PREFIX: &str = "/.mbr/";
 
 /// Registers every template of `tera` a second time as
 /// `/.mbr/<name>` ([`MBR_TEMPLATE_PREFIX`]), from the same source: the user's
-/// file for a name `tera` loaded from `template_path`, the compiled-in default
-/// for the names in `defaults_added`.
+/// file for the names in `user_loaded`, else the compiled-in default.
 ///
 /// Done once per (re)load rather than per page, so a page template costs only
 /// its own clone. Committed only if the whole set registers; otherwise the
 /// aliases are dropped with a warning, which leaves every normal page
 /// untouched.
-fn register_mbr_aliases(tera: &mut Tera, template_path: &Path, defaults_added: &[&str]) {
-    let user_sources: HashMap<String, String> =
-        if tera.get_template_names().count() > defaults_added.len() {
-            collect_user_templates(template_path).into_iter().collect()
-        } else {
-            HashMap::new()
-        };
-    let aliases: Vec<(String, String)> = tera
+fn register_mbr_aliases(tera: &mut Tera, user: &[(String, String)], user_loaded: &[String]) {
+    let user_sources: HashMap<&str, &str> = user
+        .iter()
+        .filter(|(name, _)| user_loaded.contains(name))
+        .map(|(name, source)| (name.as_str(), source.as_str()))
+        .collect();
+    let aliases: Vec<(String, &str)> = tera
         .get_template_names()
         .filter(|name| !name.starts_with(MBR_TEMPLATE_PREFIX))
         .filter_map(|name| {
-            let source = if defaults_added.contains(&name) {
+            let source = user_sources.get(name).copied().or_else(|| {
                 DEFAULT_TEMPLATES
                     .iter()
                     .find(|(default, _)| *default == name)
-                    .map(|(_, source)| (*source).to_string())
-            } else {
-                user_sources.get(name).cloned()
-            }?;
+                    .map(|(_, source)| *source)
+            })?;
             Some((format!("{MBR_TEMPLATE_PREFIX}{name}"), source))
         })
         .collect();
 
-    let mut candidate = tera.clone();
-    match candidate.add_raw_templates(aliases) {
-        Ok(()) => *tera = candidate,
-        Err(e) => tracing::warn!(
+    if let Err(e) = tera.add_raw_templates(aliases) {
+        tracing::warn!(
             "Could not register mbr templates under {MBR_TEMPLATE_PREFIX}: {}. Note page \
              templates cannot include them.",
-            error_chain(&e)
-        ),
+            error_summary(&e.to_string())
+        );
     }
 }
 
-/// An error and its sources on one line; a source already part of the
-/// message is not repeated. Tera puts the useful part (`Variable `x` not
-/// found`) in the sources.
+/// An error and its sources as one message; a source already part of the
+/// message is not repeated. Tera 2's own message is the whole report (the
+/// error, then the template excerpt with a caret), which pages show as is.
 fn error_chain(error: &dyn std::error::Error) -> String {
     let mut message = error.to_string();
     let mut source = error.source();
@@ -982,41 +986,6 @@ fn error_chain(error: &dyn std::error::Error) -> String {
         source = cause.source();
     }
     message
-}
-
-thread_local! {
-    /// The `relative_root` of the page being rendered on this thread, for
-    /// [`UrlFunction`]. A Tera function sees only its arguments, never the
-    /// context, and a render runs start to finish on the thread that called
-    /// `Tera::render`, so the value is set around each render
-    /// ([`render_with_url_root`]) rather than registered per page.
-    static URL_ROOT: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
-}
-
-/// `tera.render(name, context)` with [`URL_ROOT`] set to `values`'
-/// `relative_root` (static builds; absent on the server and in QuickLook)
-/// for the duration, restored afterwards even if the render panics, and the
-/// cost limits of [`render_bounded`] (`output_limit` bytes at most).
-fn render_with_url_root(
-    tera: &Tera,
-    name: &str,
-    context: &Context,
-    values: &HashMap<String, serde_json::Value>,
-    output_limit: usize,
-) -> Result<String, RenderFailure> {
-    struct Restore(Option<String>);
-    impl Drop for Restore {
-        fn drop(&mut self) {
-            let previous = self.0.take();
-            URL_ROOT.with(|root| *root.borrow_mut() = previous);
-        }
-    }
-    let root = values
-        .get("relative_root")
-        .and_then(serde_json::Value::as_str)
-        .map(str::to_string);
-    let _restore = Restore(URL_ROOT.with(|cell| cell.replace(root)));
-    render_bounded(tera, name, context, output_limit)
 }
 
 /// The [`CostFailureMemo`] key of rendering `template` over a note whose
@@ -1057,44 +1026,17 @@ pub fn site_url(path: &str, relative_root: Option<&str>) -> String {
     )
 }
 
-/// Escapes `s` for an HTML attribute value or text, leaving `/` alone (Tera's
-/// own escaper writes it as `&#x2F;`, which is valid but unreadable in a
-/// URL).
-fn escape_html_attribute(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for c in s.chars() {
-        match c {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '"' => out.push_str("&quot;"),
-            '\'' => out.push_str("&#x27;"),
-            other => out.push(other),
-        }
-    }
-    out
-}
-
 /// Tera `url(path="/images/logo.png")`: [`site_url`] for the page being
-/// rendered, HTML-escaped by itself and marked safe, so neither
-/// `{{ url(…) }}` nor `{{ url(…) | safe }}` double-escapes it.
-struct UrlFunction;
-
-impl tera::Function for UrlFunction {
-    fn call(&self, args: &HashMap<String, serde_json::Value>) -> tera::Result<serde_json::Value> {
-        let path = args
-            .get("path")
-            .and_then(serde_json::Value::as_str)
-            .ok_or_else(|| {
-                tera::Error::msg("url() needs a `path` string, e.g. url(path=\"/images/logo.png\")")
-            })?;
-        let url = URL_ROOT.with(|root| site_url(path, root.borrow().as_deref()));
-        Ok(serde_json::Value::String(escape_html_attribute(&url)))
-    }
-
-    fn is_safe(&self) -> bool {
-        true
-    }
+/// rendered (its `relative_root` context variable: static builds; absent on
+/// the server and in QuickLook), HTML-escaped by itself and marked safe, so
+/// neither `{{ url(…) }}` nor `{{ url(…) | safe }}` double-escapes it.
+fn url_function(kwargs: Kwargs, state: &State) -> TeraResult<Value> {
+    let path = kwargs.get::<&str>("path").ok().flatten().ok_or_else(|| {
+        tera::Error::message("url() needs a `path` string, e.g. url(path=\"/images/logo.png\")")
+    })?;
+    let root = state.get::<String>("relative_root").ok().flatten();
+    let url = site_url(path, root.as_deref());
+    Ok(Value::safe_string(&state.escape(&url)?))
 }
 
 /// The compiled-in contact card partial (`_contact_card.html`). Public so
@@ -1185,12 +1127,12 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    /// User templates in `.mbr/` must actually be picked up by the glob.
+    /// User templates in `.mbr/` (subfolders included) must actually be
+    /// picked up, named by their `/`-separated path relative to `.mbr/`.
     ///
-    /// This is the regression guard for the Windows separator bug: building the
-    /// pattern with `Path::join` yields `...\.mbr\**\*.html`, globwalk treats
-    /// `\` as an escape rather than a separator, and `Tera::new` then *succeeds*
-    /// with zero user templates — silently ignoring every override.
+    /// Once a regression guard for a Windows glob bug (a `\`-separated glob
+    /// matched nothing and every override was silently ignored); mbr now walks
+    /// the folder itself.
     #[test]
     fn test_user_templates_are_loaded_from_mbr_folder() {
         let tmp = tempfile::tempdir().unwrap();
@@ -1531,27 +1473,58 @@ mod tests {
         assert_eq!(humanize_date(""), "");
     }
 
-    #[test]
-    fn test_humandate_filter_string_and_passthrough() {
-        let args = HashMap::new();
-        assert_eq!(
-            humandate_filter(&json!("1855-10-30"), &args).unwrap(),
-            json!("October 30, 1855")
-        );
-        // Non-string values pass through unchanged.
-        assert_eq!(humandate_filter(&json!(1855), &args).unwrap(), json!(1855));
-        assert_eq!(humandate_filter(&json!(null), &args).unwrap(), json!(null));
+    /// Renders `source` with every mbr helper registered, `value` as `v`.
+    fn render_with_helpers(source: &str, value: serde_json::Value) -> TeraResult<String> {
+        let mut tera = Tera::default();
+        register_template_helpers(&mut tera);
+        tera.add_raw_template("t.html", source)?;
+        let mut ctx = Context::new();
+        ctx.insert("v", &value);
+        tera.render("t.html", &ctx)
     }
 
     #[test]
-    fn test_humandate_filter_registered_in_tera() {
-        let mut tera = Tera::default();
-        tera.register_filter("humandate", humandate_filter);
-        tera.add_raw_template("t", "{{ born | humandate }}")
-            .unwrap();
-        let mut ctx = Context::new();
-        ctx.insert("born", "1855-10-30");
-        assert_eq!(tera.render("t", &ctx).unwrap(), "October 30, 1855");
+    fn test_humandate_filter_string_and_passthrough() {
+        let out = |v| render_with_helpers("{{ v | humandate }}", v).unwrap();
+        assert_eq!(out(json!("1855-10-30")), "October 30, 1855");
+        // Non-string values pass through unchanged.
+        assert_eq!(out(json!(1855)), "1855");
+        assert_eq!(out(json!(null)), "");
+    }
+
+    #[test]
+    fn test_json_encode_filter_matches_tera_1() {
+        let value = json!({"a": [1, "x</script>"], "b": null});
+        assert_eq!(
+            render_with_helpers("{{ v | json_encode | safe }}", value.clone()).unwrap(),
+            r#"{"a":[1,"x</script>"],"b":null}"#
+        );
+        // Escaped like any output unless marked safe.
+        assert!(
+            render_with_helpers("{{ v | json_encode }}", value.clone())
+                .unwrap()
+                .starts_with("{&quot;a&quot;")
+        );
+        let pretty =
+            render_with_helpers("{{ v | json_encode(pretty=true) | safe }}", value).unwrap();
+        assert!(pretty.contains("\n  \"a\": ["), "{pretty}");
+    }
+
+    #[test]
+    fn test_slugify_filter_is_the_heading_anchor_slug() {
+        let heading = "Hello, World! Ünïcode";
+        assert_eq!(
+            render_with_helpers("{{ v | slugify }}", json!(heading)).unwrap(),
+            crate::markdown::slugify(heading)
+        );
+    }
+
+    #[test]
+    fn test_urlencode_filter_keeps_tera_1_safe_set() {
+        assert_eq!(
+            render_with_helpers("{{ v | urlencode }}", json!("a b/c-d_e.f~g?h=i&j é")).unwrap(),
+            "a%20b/c-d_e.f~g%3Fh%3Di%26j%20%C3%A9"
+        );
     }
 
     // ------------------------------------------------------------------
@@ -1814,9 +1787,9 @@ mod tests {
     // Per-file user template loading
     // ------------------------------------------------------------------
 
-    /// `Tera::new` parses the whole glob as one unit, so a single malformed
-    /// file used to discard *every* `.mbr/` override and silently swap in the
-    /// built-in defaults.
+    /// A set of templates is added as one unit, so a single malformed file
+    /// would discard *every* `.mbr/` override; the per-file fallback keeps the
+    /// good ones.
     #[test]
     fn test_malformed_user_template_falls_back_to_defaults() {
         let tmp = tempfile::tempdir().unwrap();
@@ -1867,14 +1840,19 @@ mod tests {
         std::fs::write(dir.join("zz_base.html"), "ZZ_BASE_OUTPUT").unwrap();
         std::fs::write(dir.join("busted.html"), "{% if never_closed %}oops").unwrap();
 
-        let tera = load_tera_per_file(dir);
+        let mut tera = crate::template_guard::new_engine();
+        let (loaded, failed) = add_templates_per_file(&mut tera, collect_user_templates(dir));
+
+        assert_eq!(loaded, ["zz_base.html", "child.html"]);
+        assert_eq!(failed.len(), 1);
+        assert_eq!(failed[0].0, "busted.html");
 
         assert_eq!(
             tera.render("child.html", &Context::new()).unwrap(),
             "ZZ_BASE_OUTPUT"
         );
         assert!(
-            tera.get_template("busted.html").is_err(),
+            !tera.contains_template("busted.html"),
             "the malformed template should be skipped"
         );
     }
@@ -2153,9 +2131,8 @@ mod tests {
             "{html}"
         );
         assert!(html.contains(r#"<a href="mailto:jane@abc.example">jane@abc.example</a>"#));
-        // Tera autoescapes `/` in attribute values; the browser decodes it.
         assert!(
-            html.contains(r#"rel="noopener noreferrer">https:&#x2F;&#x2F;jane.example</a>"#),
+            html.contains(r#"rel="noopener noreferrer">https://jane.example</a>"#),
             "{html}"
         );
         assert!(
@@ -2228,8 +2205,8 @@ mod tests {
         );
         assert!(html.contains(concat!(
             r#"<li data-predicate="child"><span class="mbr-contact-card-label">Children</span>"#,
-            r#"<span class="mbr-contact-card-relation"><a href="&#x2F;people&#x2F;george&#x2F;">George</a></span>"#,
-            r#"<span class="mbr-contact-card-relation"><span>&lt;b&gt;Mary&lt;&#x2F;b&gt;</span> <span class="mbr-contact-card-relation-note">adopted</span></span></li>"#,
+            r#"<span class="mbr-contact-card-relation"><a href="/people/george/">George</a></span>"#,
+            r#"<span class="mbr-contact-card-relation"><span>&lt;b&gt;Mary&lt;/b&gt;</span> <span class="mbr-contact-card-relation-note">adopted</span></span></li>"#,
         )), "{html}");
         assert!(html.contains(r#"<span class="mbr-contact-card-label">Spouse</span>"#));
         assert!(
@@ -2246,7 +2223,7 @@ mod tests {
             &crate::page_context::UrlMode::RelativeToDepth(2),
         );
         assert!(
-            html.contains(r#"<a href="..&#x2F;..&#x2F;people&#x2F;george&#x2F;">George</a>"#),
+            html.contains(r#"<a href="../../people/george/">George</a>"#),
             "{html}"
         );
 
@@ -2499,10 +2476,9 @@ mod tests {
     /// The idiom the docs give for an internal link: site-absolute when the
     /// server leaves `relative_root` unset, page-relative in a static build.
     ///
-    /// `| safe` is load-bearing: Tera escapes the `default` literal itself
-    /// (`/` → `&#x2F;`, which a browser decodes in an attribute), and without
-    /// `safe` the output is escaped a second time into `&amp;#x2F;`, which the
-    /// browser reads as a relative path.
+    /// Under Tera 1, `| safe` was load-bearing (its escaper wrote `/` as
+    /// `&#x2F;`, and the `default` literal was escaped twice). Tera 2 leaves
+    /// `/` alone, so the idiom works with or without it; the docs keep it.
     #[test]
     fn test_header_link_relative_root_idiom() {
         let tmp = tempfile::tempdir().unwrap();
@@ -2520,7 +2496,7 @@ mod tests {
             let html = templates
                 .render_markdown("<p>body</p>", SimpleMetadata::new(), ctx)
                 .unwrap();
-            between(&html, r#"<li><a href=""#, r#"">About"#).replace("&#x2F;", "/")
+            between(&html, r#"<li><a href=""#, r#"">About"#).to_string()
         };
         assert_eq!(href(&[]), "/about/");
         assert_eq!(href(&[("relative_root", json!(""))]), "about/");
@@ -2563,6 +2539,52 @@ mod tests {
         templates.render_page_template(template, "<p>body</p>", frontmatter, extra)
     }
 
+    /// Tera 2 reports a missing include when the template is added, not when
+    /// it renders; a not-downloaded sibling must still be told apart from a
+    /// broken template there.
+    #[test]
+    fn a_missing_include_of_a_pending_sibling_is_not_downloaded() {
+        let mut template = page_template(
+            "inv/invoice.html",
+            "{% include \"lines.html\" %}{{ markdown | safe }}",
+            &[],
+        );
+        template.pending_siblings = vec![(
+            "lines.html".to_string(),
+            VaultPath::new("inv/lines.html").unwrap(),
+        )];
+        let err = render_with_page_template(&[], &template, SimpleMetadata::new(), HashMap::new())
+            .unwrap_err();
+        assert!(
+            matches!(&err, PageTemplateError::NotDownloaded { files, .. } if files.len() == 1),
+            "{err:?}"
+        );
+
+        // The same include of a file that is not there at all is an error.
+        template.pending_siblings.clear();
+        let err = render_with_page_template(&[], &template, SimpleMetadata::new(), HashMap::new())
+            .unwrap_err();
+        assert!(matches!(err, PageTemplateError::Render { .. }), "{err:?}");
+        assert!(
+            err.to_string().contains("Unknown template `lines.html`"),
+            "{err}"
+        );
+    }
+
+    /// A sibling that does not load sinks the fast path's set, but the
+    /// template renders when it does not use it.
+    #[test]
+    fn a_broken_unused_sibling_does_not_stop_the_template() {
+        let template = page_template(
+            "inv/invoice.html",
+            "{% include \"ok.html\" %}|{{ markdown | safe }}",
+            &[("ok.html", "OK"), ("broken.html", "{% if %}")],
+        );
+        let html = render_with_page_template(&[], &template, SimpleMetadata::new(), HashMap::new())
+            .unwrap();
+        assert_eq!(html, "OK|<p>body</p>");
+    }
+
     #[test]
     fn every_mbr_template_is_also_registered_under_the_mbr_prefix() {
         let tmp = tempfile::tempdir().unwrap();
@@ -2572,7 +2594,7 @@ mod tests {
         let tera = templates.tera.read();
         for (name, _) in DEFAULT_TEMPLATES {
             assert!(
-                tera.get_template(&format!("/.mbr/{name}")).is_ok(),
+                tera.contains_template(&format!("/.mbr/{name}")),
                 "/.mbr/{name} should be registered"
             );
         }
@@ -2691,7 +2713,8 @@ mod tests {
             }),
         )]);
         let html = render_with_page_template(&[], &template, fm, extra).unwrap();
-        assert_eq!(html, "Design=301;Build=30;Acme|sneaky|true");
+        // A float product prints as a float under Tera 2 (`301.0`).
+        assert_eq!(html, "Design=301.0;Build=30;Acme|sneaky|true");
     }
 
     #[test]
@@ -2815,19 +2838,8 @@ mod tests {
             let extra = root
                 .map(|r| HashMap::from([("relative_root".to_string(), json!(r))]))
                 .unwrap_or_default();
-            // As a browser reads it: the idiom's `default` literal comes out
-            // as `&#x2F;` (see `test_header_link_relative_root_idiom`);
-            // `url()` writes a plain `/`.
-            render_with_page_template(&[], &template, SimpleMetadata::new(), extra)
-                .unwrap()
-                .replace("&#x2F;", "/")
+            render_with_page_template(&[], &template, SimpleMetadata::new(), extra).unwrap()
         };
-        assert!(
-            !render_with_page_template(&[], &template, SimpleMetadata::new(), HashMap::new())
-                .unwrap()
-                .starts_with("&#x2F;"),
-            "url() writes a readable `/`"
-        );
         // Server / QuickLook (no relative_root).
         assert_eq!(render(None), "/images/a b&amp;c.png|/x.png|/x.png");
         // Static build at depth 2 and at the root.
@@ -2981,72 +2993,66 @@ mod tests {
         assert_eq!(tera.render("t", &Context::new()).unwrap(), "[]");
     }
 
-    /// A template that reads an environment variable through Tera's
-    /// `get_env`, which mbr disables in every engine.
+    /// A template that reads an environment variable through Tera 1's
+    /// `get_env`, which Tera 2 does not have: no engine can load it.
     const GET_ENV: &str = r#"[{{ get_env(name="HOME", default="none") }}]"#;
 
     #[test]
-    fn get_env_is_disabled_in_the_page_engine_and_after_a_reload() {
+    fn get_env_does_not_exist_in_the_page_engine_or_after_a_reload() {
         let tmp = tempfile::tempdir().unwrap();
         let mbr = tmp.path().join(".mbr");
         std::fs::create_dir_all(&mbr).unwrap();
         std::fs::write(mbr.join("index.html"), GET_ENV).unwrap();
-        let templates = Templates::new(tmp.path(), None).unwrap();
-        let refuses = |templates: &Templates| {
-            let err = templates
+        // The override does not load; the built-in index.html is used.
+        let falls_back = |templates: &Templates| {
+            let html = templates
                 .render_markdown("<p>x</p>", SimpleMetadata::new(), HashMap::new())
-                .unwrap_err();
-            let message = error_chain(&err);
-            assert!(message.contains("get_env is disabled"), "{message}");
+                .unwrap();
+            assert!(html.contains("<main id=\"wrapper\""), "{html}");
+            assert!(!html.starts_with('['), "{html}");
         };
-        refuses(&templates);
+        let templates = Templates::new(tmp.path(), None).unwrap();
+        falls_back(&templates);
 
-        // A reload builds a new engine (`Tera::new`), which registers Tera's
-        // own `get_env` again; it must be disabled again too.
         std::fs::write(mbr.join("section.html"), GET_ENV).unwrap();
         templates.reload().unwrap();
-        refuses(&templates);
-        let err = templates.render_section(HashMap::new()).unwrap_err();
-        assert!(error_chain(&err).contains("get_env is disabled"));
-
-        // The per-file fallback (a malformed sibling) builds its own engine.
-        std::fs::write(mbr.join("broken.html"), "{% if %}").unwrap();
-        templates.reload().unwrap();
-        refuses(&templates);
-        // And the clones a static build renders with.
-        let err = Templates::render_markdown_with_tera(
-            &templates.tera_clone(),
-            "",
-            SimpleMetadata::new(),
-            HashMap::new(),
-        )
-        .unwrap_err();
-        assert!(error_chain(&err).contains("get_env is disabled"));
+        falls_back(&templates);
+        assert!(
+            !templates
+                .render_section(HashMap::new())
+                .unwrap()
+                .starts_with('[')
+        );
     }
 
     #[test]
-    fn get_env_is_disabled_in_page_templates_and_bare_engines() {
+    fn get_env_does_not_exist_in_page_templates_or_bare_engines() {
         let template = page_template("inv/invoice.html", GET_ENV, &[]);
         let err = render_with_page_template(&[], &template, SimpleMetadata::new(), HashMap::new())
             .unwrap_err();
-        assert!(err.to_string().contains("get_env is disabled"), "{err}");
+        assert!(
+            err.to_string().contains("Unknown function `get_env`"),
+            "{err}"
+        );
 
-        // A sibling it includes, too.
+        // A sibling it includes cannot load, so neither can the template.
         let template = page_template(
             "inv/invoice.html",
             "{% include \"env.html\" %}",
             &[("env.html", GET_ENV)],
         );
         let err = render_with_page_template(&[], &template, SimpleMetadata::new(), HashMap::new())
-            .unwrap_err();
-        assert!(err.to_string().contains("get_env is disabled"), "{err}");
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("Unknown template `env.html`"), "{err}");
+        assert!(err.contains("env.html was not loaded"), "{err}");
+        assert!(err.contains("Unknown function `get_env`"), "{err}");
 
         // QuickLook's engine: `register_template_helpers` on a plain Tera.
         let mut tera = Tera::default();
         register_template_helpers(&mut tera);
-        tera.add_raw_template("t", GET_ENV).unwrap();
-        let err = tera.render("t", &Context::new()).unwrap_err();
-        assert!(error_chain(&err).contains("get_env is disabled"));
+        let err = tera.add_raw_template("t", GET_ENV).unwrap_err();
+        assert!(error_chain(&err).contains("Unknown function `get_env`"));
     }
 
     #[test]

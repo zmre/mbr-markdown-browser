@@ -19,8 +19,10 @@ template: invoice.html
 ---
 ```
 
-The template is an ordinary [Tera](https://keats.github.io/tera/docs/) file,
-the same language as mbr's own [templates](../customization/templates/). It
+The template is an ordinary [Tera 2](https://keats.github.io/tera/docs/) file,
+the same language as mbr's own [templates](../customization/templates/)
+(templates written for older mbr releases: see
+[Upgrading templates to Tera 2](../customization/template-migration-tera2/)). It
 gets everything a normal page gets: the rendered body as `markdown`, every
 frontmatter field, and the whole frontmatter, structure intact, as
 `frontmatter`. That makes a note a good place to keep a document whose details
@@ -293,9 +295,10 @@ Templates come with repositories, and a repository may come from someone
 else, so a template — a note's page template or a `.mbr/` override — is held
 to a few limits:
 
-- **`get_env` is disabled.** Tera's `get_env(name=…)` would read the
-  environment of the process running mbr (tokens, keys) into the page; calling
-  it is a render error, ``get_env is disabled in MBR templates``.
+- **No environment access.** Tera 1's `get_env(name=…)` would have read the
+  environment of the process running mbr (tokens, keys) into the page. Tera 2
+  has no such function, and a template calling a function that does not exist
+  does not load: ``Unknown function `get_env` ``.
 - **`range` is bounded.** `range(start, end, step_by)` works as in Tera, but
   one call may produce at most 100 000 numbers, all the `range` calls of one
   page at most 1 000 000 together (so nested loops cannot multiply past the
@@ -307,6 +310,11 @@ to a few limits:
   `MBR_TEMPLATE_OUTPUT_MAX_BYTES` environment variable, never by the
   repository's `.mbr/config.toml`); a template writing more stops there with
   an error naming the limit.
+
+Values a template builds without writing them are not bounded: a string grown
+in a variable (`{% set_global s = s ~ s %}`), an array doubled by spread
+(`{% set_global a = [...a, ...a] %}`) or a list comprehension. Only the
+`range` budget limits how often a loop can grow one.
 
 Each is reported like any other template error (see
 [When something goes wrong](#when-something-goes-wrong)). On the server, a page

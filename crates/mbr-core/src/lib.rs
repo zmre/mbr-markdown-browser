@@ -96,6 +96,7 @@ pub mod tag_index;
 pub mod task_index;
 pub mod task_query;
 pub mod tasks;
+pub mod template_date;
 pub mod template_guard;
 pub mod templates;
 #[cfg(test)]

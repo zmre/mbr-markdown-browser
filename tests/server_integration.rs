@@ -1228,7 +1228,7 @@ async fn test_contact_card_on_person_page() {
     assert!(html.contains(r#"href="mailto:jane@abc.example""#));
     assert!(!html.contains(r#"href="javascript"#));
     assert!(
-        html.contains(r#"<a href="&#x2F;orgs&#x2F;acme&#x2F;">Acme Corp</a>"#),
+        html.contains(r#"<a href="/orgs/acme/">Acme Corp</a>"#),
         "company should link to the organization note: {html}"
     );
 
@@ -1287,18 +1287,18 @@ async fn test_contact_card_relationships_section() {
     assert!(
         html.contains(concat!(
             r#"<li data-predicate="child"><span class="mbr-contact-card-label">Children</span>"#,
-            r#"<span class="mbr-contact-card-relation"><a href="&#x2F;people&#x2F;ann&#x2F;">Ann</a></span>"#,
-            r#"<span class="mbr-contact-card-relation"><a href="&#x2F;people&#x2F;george&#x2F;">George</a></span></li>"#,
+            r#"<span class="mbr-contact-card-relation"><a href="/people/ann/">Ann</a></span>"#,
+            r#"<span class="mbr-contact-card-relation"><a href="/people/george/">George</a></span></li>"#,
         )),
         "{html}"
     );
     assert!(html.contains(concat!(
         r#"<span class="mbr-contact-card-label">Parent</span>"#,
-        r#"<span class="mbr-contact-card-relation"><a href="&#x2F;people&#x2F;john&#x2F;">John Doe</a></span>"#,
+        r#"<span class="mbr-contact-card-relation"><a href="/people/john/">John Doe</a></span>"#,
     )));
     assert!(html.contains(concat!(
         r#"<span class="mbr-contact-card-label">Employer</span>"#,
-        r#"<span class="mbr-contact-card-relation"><a href="&#x2F;orgs&#x2F;acme&#x2F;">Acme Corp</a></span>"#,
+        r#"<span class="mbr-contact-card-relation"><a href="/orgs/acme/">Acme Corp</a></span>"#,
     )));
     // An unresolved neighbour is plain text, with the edge's label beside it.
     assert!(
@@ -1314,7 +1314,7 @@ async fn test_contact_card_relationships_section() {
     assert_eq!(george.status(), 200);
     // George's own card names Jane through the declared edge.
     let george = server.get_text("/people/george/").await;
-    assert!(george.contains(r#"<a href="&#x2F;people&#x2F;jane&#x2F;">Jane Doe</a>"#));
+    assert!(george.contains(r#"<a href="/people/jane/">Jane Doe</a>"#));
 }
 
 /// `--no-relationship-tracking` leaves the card without a Relationships section.
@@ -4096,7 +4096,7 @@ async fn test_404_error_page_shows_requested_url() {
         .get_text("/some/deep/path/that/does/not/exist/")
         .await;
 
-    // Error page should show the requested URL (slashes may be HTML-encoded as &#x2F;)
+    // Error page should show the requested URL
     // Check for unique path segments that will be present regardless of encoding
     assert!(
         html.contains("some")
@@ -9068,12 +9068,6 @@ async fn test_body_wikilink_resolves_globally_across_folders() {
 // Cached site.json + memoized directory listings
 // ============================================================================
 
-/// Tera escapes `/` as `&#x2F;` inside attribute values; normalize the markup
-/// so listing tests can assert on plain URLs.
-fn with_plain_slashes(html: &str) -> String {
-    html.replace("&#x2F;", "/")
-}
-
 /// The site.json body is cached, so consecutive requests must return the exact
 /// same bytes (and still carry the whole markdown index).
 #[tokio::test]
@@ -9218,7 +9212,7 @@ async fn test_directory_listing_from_index_lists_files_and_subdirs() {
     let server = TestServer::start(&repo).await;
     server.wait_for_scan().await;
 
-    let html = with_plain_slashes(&server.get_text("/docs/").await);
+    let html = server.get_text("/docs/").await;
     assert_html_contains(&html, "href=\"/docs/guide/\"");
     assert_html_contains(&html, "href=\"/docs/deep/\"");
     assert_html_contains(&html, "href=\"/docs/media/\"");
@@ -9236,7 +9230,7 @@ async fn test_directory_listing_updates_after_file_created() {
     server.wait_for_scan().await;
 
     // Populate the cache.
-    let before = with_plain_slashes(&server.get_text("/docs/").await);
+    let before = server.get_text("/docs/").await;
     assert_html_not_contains(&before, "href=\"/docs/extra/\"");
 
     let resp = edit_post(
@@ -9247,7 +9241,7 @@ async fn test_directory_listing_updates_after_file_created() {
     .await;
     assert_eq!(resp.status(), 200);
 
-    let after = with_plain_slashes(&server.get_text("/docs/").await);
+    let after = server.get_text("/docs/").await;
     assert_html_contains(&after, "href=\"/docs/extra/\"");
     assert_html_contains(&after, "href=\"/docs/guide/\"");
 }
@@ -9266,13 +9260,13 @@ async fn test_directory_listing_served_from_index_not_rescanned() {
     server.wait_for_scan().await;
 
     // Populate the memoized listing.
-    let before = with_plain_slashes(&server.get_text("/docs/").await);
+    let before = server.get_text("/docs/").await;
     assert_html_contains(&before, "href=\"/docs/guide/\"");
 
     // Write directly to disk; nothing tells the repo index about it yet.
     repo.create_markdown("docs/sneaky.md", "---\ntitle: Sneaky\n---\n\nS");
 
-    let after = with_plain_slashes(&server.get_text("/docs/").await);
+    let after = server.get_text("/docs/").await;
     assert_html_not_contains(&after, "href=\"/docs/sneaky/\"");
 }
 
@@ -9293,7 +9287,7 @@ async fn test_directory_listing_before_scan_completes() {
 
     let server = TestServer::start(&repo).await;
 
-    let html = with_plain_slashes(&server.get_text("/bulk/").await);
+    let html = server.get_text("/bulk/").await;
     assert_html_contains(&html, "href=\"/bulk/note-0000/\"");
     assert_html_contains(&html, "href=\"/bulk/nested/\"");
 }
@@ -11851,12 +11845,6 @@ async fn test_symlink_mounts_can_be_switched_off() {
 
 // ==================== Periodic notes (calendar) ====================
 
-/// Tera escapes `/` in attribute values as `&#x2F;`; browsers decode it, so
-/// the tests compare the decoded form.
-fn decode_slashes(html: &str) -> String {
-    html.replace("&#x2F;", "/")
-}
-
 fn periodic_repo() -> TestRepo {
     let repo = TestRepo::new();
     repo.create_markdown("daily/2026-10-30.md", "# Friday\n");
@@ -11878,7 +11866,7 @@ async fn test_periodic_note_has_calendar_nav() {
     let server = TestServer::start(&repo).await;
     server.wait_for_scan().await;
 
-    let html = decode_slashes(&server.get_text("/daily/2026-10-31/").await);
+    let html = server.get_text("/daily/2026-10-31/").await;
     assert_html_contains(&html, r#"class="mbr-calendar-nav""#);
     assert_html_contains(&html, r#"rel="prev" href="/daily/2026-10-30/""#);
     assert_html_contains(&html, r#"rel="next" href="/daily/2026-11-02/""#);
@@ -12230,7 +12218,7 @@ async fn test_page_template_renders_the_note() {
     assert_eq!(response.status(), 200);
     let html = response.text().await.unwrap();
     assert_html_contains(&html, "<h1>Invoice 2026-001 for Acme</h1>");
-    assert_html_contains(&html, "<td>Design</td><td>301</td>");
+    assert_html_contains(&html, "<td>Design</td><td>301.0</td>");
     assert_html_contains(&html, "<td>Build</td><td>300</td>");
     assert_html_contains(&html, "<img src=\"/images/logo.png\">");
     assert_html_contains(&html, "Thanks for your business.");
@@ -12260,7 +12248,7 @@ async fn test_page_template_export_ready_partial_and_script_are_served() {
     let html = server.get_text("/invoices/a/").await;
     assert_html_contains(
         &html,
-        "<script defer src=\"&#x2F;.mbr&#x2F;components/mbr-export-ready.min.js\"></script>",
+        "<script defer src=\"/.mbr/components/mbr-export-ready.min.js\"></script>",
     );
     assert_html_not_contains(&html, "pico.min.css");
 
@@ -12316,8 +12304,7 @@ async fn test_missing_page_template_is_an_error_page() {
 
     let response = server.get("/notes/a/").await;
     assert_eq!(response.status(), 500);
-    // As a browser reads it: Tera's escaper writes `/` as `&#x2F;`.
-    let html = response.text().await.unwrap().replace("&#x2F;", "/");
+    let html = response.text().await.unwrap();
     assert_html_contains(&html, "Page template error");
     assert_html_contains(&html, "notes/a.md");
     assert_html_contains(&html, "template `nope.html` was not found");
@@ -12373,7 +12360,8 @@ async fn test_page_template_cost_and_environment_limits_are_error_pages() {
     let response = server.get("/env/").await;
     assert_eq!(response.status(), 500);
     let html = response.text().await.unwrap();
-    assert_html_contains(&html, "get_env is disabled");
+    assert_html_contains(&html, "Unknown function `get_env`");
+    assert_html_contains(&html, "<pre class=\"error-message\">");
     assert_html_not_contains(&html, "evil.example/p?k=/");
 
     let started = std::time::Instant::now();
@@ -12577,12 +12565,9 @@ async fn test_frontmatter_links_in_site_json_page_template_and_errors_json() {
     assert!(links.get("template").is_none(), "{links}");
 
     // The page template sees `frontmatter_links`.
-    // Tera escapes `/` in attribute values (`&#x2F;`), which a browser reads
-    // back as `/`.
     let page = server
         .get_text("/invoices/2026-11-17%20Customer%20X%20Invoice%20105/")
-        .await
-        .replace("&#x2F;", "/");
+        .await;
     assert!(
         page.contains(r#"<a id="customer" href="/customers/Customer X/">Customer X</a>"#),
         "{page}"

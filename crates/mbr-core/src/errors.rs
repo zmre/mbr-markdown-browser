@@ -665,7 +665,7 @@ mod tests {
     fn test_template_error_display() {
         let err = TemplateError::RenderFailed {
             template_name: "index.html".to_string(),
-            source: tera::Error::msg("missing variable"),
+            source: tera::Error::message("missing variable"),
         };
         assert!(err.to_string().contains("index.html"));
     }

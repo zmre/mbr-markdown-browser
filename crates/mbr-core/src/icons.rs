@@ -16,8 +16,6 @@
 //! (registered by `templates.rs`); an unknown name is a render error, never
 //! an empty string.
 
-use std::collections::HashMap;
-
 /// Every icon, `(name, shapes)`, sorted by name (pinned by a test, which also
 /// checks the table lists exactly the files in `templates/icons/`).
 pub const ICONS: &[(&str, &str)] = &[
@@ -207,24 +205,24 @@ pub fn icon_svg(name: &str, size: u32) -> Option<String> {
 
 /// Tera function `icon(name=…, size=…)`: the [`icon_svg`] markup, unescaped
 /// by the caller with `| safe`. `size` defaults to [`DEFAULT_ICON_SIZE`].
-pub fn icon_function(args: &HashMap<String, tera::Value>) -> tera::Result<tera::Value> {
-    let name = args
-        .get("name")
-        .and_then(tera::Value::as_str)
-        .ok_or_else(|| tera::Error::msg("icon(): `name` (a string) is required"))?;
-    let size = match args.get("size") {
+pub fn icon_function(kwargs: tera::Kwargs, _: &tera::State) -> tera::TeraResult<String> {
+    let name = kwargs
+        .get::<&str>("name")
+        .ok()
+        .flatten()
+        .ok_or_else(|| tera::Error::message("icon(): `name` (a string) is required"))?;
+    let size = match kwargs.get::<tera::Value>("size")? {
         None => DEFAULT_ICON_SIZE,
         Some(value) => value
             .as_u64()
             .and_then(|size| u32::try_from(size).ok())
             .filter(|size| (1..=512).contains(size))
             .ok_or_else(|| {
-                tera::Error::msg("icon(): `size` must be a whole number from 1 to 512")
+                tera::Error::message("icon(): `size` must be a whole number from 1 to 512")
             })?,
     };
     icon_svg(name, size)
-        .map(tera::Value::String)
-        .ok_or_else(|| tera::Error::msg(format!("icon(): unknown icon `{name}`")))
+        .ok_or_else(|| tera::Error::message(format!("icon(): unknown icon `{name}`")))
 }
 
 #[cfg(test)]
@@ -287,7 +285,7 @@ mod tests {
         assert_eq!(icon_svg("no-such-icon", 20), None);
     }
 
-    fn render(template: &str) -> tera::Result<String> {
+    fn render(template: &str) -> tera::TeraResult<String> {
         let mut tera = crate::template_guard::new_engine();
         tera.register_function("icon", icon_function);
         tera.add_raw_template("t", template)?;

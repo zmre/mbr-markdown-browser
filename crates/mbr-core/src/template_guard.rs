@@ -7,27 +7,28 @@
 //! (called by [`crate::templates::register_template_helpers`], which every
 //! engine registers), and every page render through [`render_bounded`]:
 //!
-//! - **`get_env` is disabled.** Tera registers `get_env(name=…)` by default,
-//!   which would let a template read the process environment
-//!   (`AWS_SECRET_ACCESS_KEY`, tokens) into a page — and from there into an
-//!   `<img src>` that sends it anywhere.
-//! - **`range` is bounded.** Tera's own `range` builds the whole list
-//!   (`range(end=100000000)` is 800 MB before the loop starts, and
-//!   `step_by=0` never ends). The replacement has Tera's arguments and
-//!   errors, refuses more than [`MAX_RANGE_LEN`] numbers in one call, a zero
-//!   `step_by`, and — within a [`render_bounded`] render — more than
-//!   [`MAX_RANGE_ELEMENTS_PER_RENDER`] numbers in all, so nested loops cannot
-//!   multiply their way past the per-call cap.
+//! - **No environment access.** Tera 1 registered `get_env(name=…)`, which
+//!   let a template read the process environment into a page. Tera 2 has no
+//!   such function, and a template calling a function no engine registered
+//!   fails when it loads, so nothing needs disabling.
+//! - **`range` is bounded per render.** Tera 2's own `range` refuses more
+//!   than [`MAX_RANGE_LEN`] numbers in one call and a zero `step_by`. The
+//!   replacement keeps those rules and adds a budget: within a
+//!   [`render_bounded`] render, at most [`MAX_RANGE_ELEMENTS_PER_RENDER`]
+//!   numbers in all, so nested loops cannot multiply their way past the
+//!   per-call cap.
 //! - **Output is bounded.** [`render_bounded`] renders into a writer that
 //!   fails once the page passes its byte limit
 //!   ([`DEFAULT_TEMPLATE_OUTPUT_MAX_BYTES`], `template_output_max_bytes` in
 //!   the configuration), so a render stops there instead of finishing a huge
 //!   string.
 //!
-//! Not bounded: text a template builds in a variable without writing it
-//! (`{% set_global s = s ~ s %}` in a loop) and macro bodies are buffered by
-//! Tera itself, out of reach of the writer; the range budget bounds how many
-//! times such a loop can run.
+//! Not bounded: values a template builds without writing them — a string
+//! grown in a variable (`{% set_global s = s ~ s %}`), an array doubled by
+//! spread (`{% set_global a = [...a, ...a] %}`) or a list comprehension, a
+//! `set` block's or component's body — which Tera holds in memory, out of
+//! reach of the writer. Only the range budget bounds how many times such a
+//! loop can run.
 
 use std::{
     cell::{Cell, RefCell},
@@ -36,9 +37,9 @@ use std::{
     io::Write,
 };
 
-use tera::{Context, Tera};
+use tera::{Context, Kwargs, State, Tera, TeraResult, Value};
 
-/// The most numbers one `range(…)` call may produce.
+/// The most numbers one `range(…)` call may produce (Tera 2's own cap).
 pub const MAX_RANGE_LEN: usize = 100_000;
 
 /// The most numbers all `range(…)` calls of one page render may produce
@@ -50,15 +51,10 @@ pub const MAX_RANGE_ELEMENTS_PER_RENDER: usize = 1_000_000;
 /// runaway template stops quickly.
 pub const DEFAULT_TEMPLATE_OUTPUT_MAX_BYTES: usize = 16 * 1024 * 1024;
 
-/// The message a template calling `get_env` gets.
-const GET_ENV_DISABLED: &str = "get_env is disabled in MBR templates";
-
-/// Makes `tera` safe for templates mbr did not write: `get_env` disabled,
-/// `range` bounded (see the module docs). Idempotent; registering a
-/// function replaces the previous one, so it also undoes Tera's defaults
-/// whenever it runs after them.
+/// Makes `tera` safe for templates mbr did not write: `range` bounded per
+/// render (see the module docs). Idempotent; registering a function replaces
+/// the previous one, so it also replaces Tera's own `range`.
 pub fn harden(tera: &mut Tera) {
-    tera.register_function("get_env", disabled_get_env);
     tera.register_function("range", bounded_range);
 }
 
@@ -72,45 +68,33 @@ pub fn new_engine() -> Tera {
     tera
 }
 
-fn disabled_get_env(_: &HashMap<String, tera::Value>) -> tera::Result<tera::Value> {
-    Err(tera::Error::msg(GET_ENV_DISABLED))
-}
-
-/// One `usize` argument of `range`, with Tera's own message for a bad one.
-fn range_arg(
-    args: &HashMap<String, tera::Value>,
-    name: &str,
-    shown: &str,
-) -> tera::Result<Option<usize>> {
-    args.get(name)
-        .map(|value| {
-            serde_json::from_value::<usize>(value.clone()).map_err(|_| {
-                tera::Error::msg(format!(
-                    "Function `range` received {name}={value} but `{shown}` can only be a number"
-                ))
-            })
-        })
-        .transpose()
-}
-
-/// Tera's `range(start=0, end, step_by=1)`, refusing more than
-/// [`MAX_RANGE_LEN`] numbers, a zero step, and a render's range budget.
-fn bounded_range(args: &HashMap<String, tera::Value>) -> tera::Result<tera::Value> {
-    let start = range_arg(args, "start", "start")?.unwrap_or(0);
-    let step_by = range_arg(args, "step_by", "step")?.unwrap_or(1);
-    let end = range_arg(args, "end", "end")?
-        .ok_or_else(|| tera::Error::msg("Function `range` was called without a `end` argument"))?;
-    if start > end {
-        return Err(tera::Error::msg(
-            "Function `range` was called with a `start` argument greater than the `end` one",
-        ));
-    }
+/// Tera's `range(start=0, end, step_by=1)` over integers (a negative step
+/// counts down), refusing more than [`MAX_RANGE_LEN`] numbers, a zero step,
+/// and a render's range budget.
+fn bounded_range(kwargs: Kwargs, _: &State) -> TeraResult<Value> {
+    let start = kwargs.get::<i64>("start")?.unwrap_or(0);
+    let end = kwargs.must_get::<i64>("end")?;
+    let step_by = kwargs.get::<i64>("step_by")?.unwrap_or(1);
     if step_by == 0 {
-        return Err(tera::Error::msg(
+        return Err(tera::Error::message(
             "Function `range` was called with `step_by=0`, which never ends",
         ));
     }
-    let len = (end - start).div_ceil(step_by);
+    if start > end && step_by > 0 {
+        return Err(tera::Error::message(
+            "Function `range` was called with a `start` argument greater than the `end` one",
+        ));
+    }
+    // Widened so no argument can overflow the length computation.
+    let (start_w, end_w, step_w) = (i128::from(start), i128::from(end), i128::from(step_by));
+    let len = if step_w > 0 {
+        (end_w - start_w + step_w - 1) / step_w
+    } else if start_w <= end_w {
+        0
+    } else {
+        (start_w - end_w - step_w - 1) / -step_w
+    };
+    let len = usize::try_from(len).unwrap_or(usize::MAX);
     if len > MAX_RANGE_LEN {
         return Err(over_budget(format!(
             "Function `range` was asked for {len} numbers; MBR templates may ask for at most \
@@ -131,8 +115,11 @@ fn bounded_range(args: &HashMap<String, tera::Value>) -> tera::Result<tera::Valu
              in all while rendering one page; MBR templates may loop at most that much"
         )));
     }
-    let numbers: Vec<tera::Value> = (start..end).step_by(step_by).map(Into::into).collect();
-    Ok(tera::Value::Array(numbers))
+    let numbers: Vec<Value> = std::iter::successors(Some(start_w), |n| Some(n + step_w))
+        .take(len)
+        .map(Value::from)
+        .collect();
+    Ok(Value::from(numbers))
 }
 
 thread_local! {
@@ -151,7 +138,7 @@ thread_local! {
 /// as a Tera error.
 fn over_budget(message: String) -> tera::Error {
     OVER_BUDGET.with(|reason| *reason.borrow_mut() = Some(message.clone()));
-    tera::Error::msg(message)
+    tera::Error::message(message)
 }
 
 /// A failed [`render_bounded`].
@@ -227,11 +214,11 @@ pub fn render_bounded(
     let reason = OVER_BUDGET.with(|reason| reason.borrow_mut().take());
     match (rendered, reason) {
         (Ok(()), _) => String::from_utf8(writer.buf).map_err(|e| RenderFailure {
-            error: tera::Error::msg(format!("the rendered page is not UTF-8: {e}")),
+            error: tera::Error::message(format!("the rendered page is not UTF-8: {e}")),
             over_budget: false,
         }),
         (Err(_), Some(reason)) => Err(RenderFailure {
-            error: tera::Error::msg(format!("`{name}`: {reason}")),
+            error: tera::Error::message(format!("`{name}`: {reason}")),
             over_budget: true,
         }),
         (Err(error), None) => Err(RenderFailure {
@@ -321,13 +308,13 @@ mod tests {
     }
 
     #[test]
-    fn get_env_is_disabled() {
-        let failure = render(r#"{{ get_env(name="HOME", default="x") }}"#, 1 << 20).unwrap_err();
-        assert!(!failure.over_budget);
+    fn get_env_does_not_exist() {
+        let error = new_engine()
+            .add_raw_template("t.html", r#"{{ get_env(name="HOME", default="x") }}"#)
+            .unwrap_err();
         assert!(
-            message(&failure).contains("get_env is disabled"),
-            "{}",
-            message(&failure)
+            error.to_string().contains("Unknown function `get_env`"),
+            "{error}"
         );
     }
 
@@ -340,11 +327,18 @@ mod tests {
             "1,4,7,"
         );
         assert_eq!(out("{% for i in range(start=2, end=2) %}x{% endfor %}"), "");
+        assert_eq!(
+            out("{% for i in range(start=-1, end=2) %}{{ i }},{% endfor %}"),
+            "-1,0,1,"
+        );
+        assert_eq!(
+            out("{% for i in range(start=5, end=0, step_by=-2) %}{{ i }},{% endfor %}"),
+            "5,3,1,"
+        );
         for (bad, says) in [
-            ("range()", "without a `end` argument"),
-            ("range(end=\"a\")", "`end` can only be a number"),
-            ("range(start=-1, end=2)", "`start` can only be a number"),
-            ("range(end=2, step_by=1.5)", "`step` can only be a number"),
+            ("range()", "Missing keyword argument `end`"),
+            ("range(end=\"a\")", "expected `i64`"),
+            ("range(end=2, step_by=1.5)", "expected `i64`"),
             ("range(start=3, end=2)", "greater than the `end` one"),
             ("range(end=2, step_by=0)", "step_by=0"),
         ] {
