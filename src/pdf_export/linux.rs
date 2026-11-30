@@ -86,11 +86,11 @@ pub fn build_webview(
     builder: WebViewBuilder<'_>,
     _window: &Window,
     _origins: &ExportOrigins,
-) -> Result<WebView, PdfError> {
+) -> wry::Result<WebView> {
     let host = gtk::OffscreenWindow::new();
     // Whole pixels; the viewport is a plausible desktop size, not exact.
     host.set_default_size(EXPORT_VIEWPORT.width as i32, EXPORT_VIEWPORT.height as i32);
-    let webview = builder.build_gtk(&host).map_err(PdfError::WebView)?;
+    let webview = builder.build_gtk(&host)?;
     host.show_all();
 
     // GTK owns a toplevel until it is destroyed, so the offscreen window

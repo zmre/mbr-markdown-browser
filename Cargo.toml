@@ -183,6 +183,9 @@ windows-sys = "0.61.2"
 # Embedding contract: moves with tao above (a host's event loop is passed in).
 wry = { version = "0.58", features = ["devtools"] }
 
+# Build script (Windows hosts only): mbr.exe's icon and version resource.
+embed-resource = "3.0"
+
 # Dev/bench only.
 criterion = { version = "0.8", features = ["async_tokio"] }
 flate2 = "1.0"
@@ -208,11 +211,19 @@ autobenches = false
 
 include = [
     "src/**/*",
+    "/build.rs",
+    "/windows/mbr.ico",
     "uniffi-bindgen.rs",
     "mbr-icon.png",
     "/LICENSE",
     "/README.md",
 ]
+
+# `build.rs`: compiles and links mbr.exe's icon and version information. A
+# build dependency is built for, and its `cfg` judged against, the host, so
+# only a Windows host (where every Windows build of mbr runs) compiles it.
+[target.'cfg(windows)'.build-dependencies]
+embed-resource.workspace = true
 
 [lib]
 name = "mbr"
@@ -369,11 +380,14 @@ windows = { workspace = true, features = [
     "Win32_Globalization",
 ], optional = true }
 # `external_open`: ShellExecuteW, and SHOpenFolderAndSelectItems (+ COM init)
-# for the info panel's reveal button. windows-sys 0.61.2 is already in the tree many
-# times over; only the feature gates below are new, and those add no crate.
+# for the info panel's reveal button; `main.rs`: AttachConsole and the std
+# handles for the GUI-subsystem `mbr.exe` launched from a terminal.
+# windows-sys 0.61.2 is already in the tree many times over; only the feature
+# gates below are new, and those add no crate.
 windows-sys = { workspace = true, features = [
     "Win32_Foundation",
     "Win32_System_Com",
+    "Win32_System_Console",
     "Win32_UI_Shell",
     "Win32_UI_Shell_Common",
     "Win32_UI_WindowsAndMessaging",

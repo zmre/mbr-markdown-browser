@@ -452,6 +452,11 @@ read: allow only sites you would trust with the content. `allow_origin`, and
 (`PdfError::ExportUrl`). Navigation control does not cover `fetch` or images;
 send a `Content-Security-Policy` with the pages for those.
 
+**On Windows the export view uses mbr's WebView2 data folder**,
+`%LOCALAPPDATA%\mbr\WebView2`, as mbr's own windows do, not the host's: WebView2
+refuses two environments with different options on one folder, and this way
+the host's webviews and the export's never share one.
+
 **Keep tao and wry in step.** `ExportSession::start` takes tao's
 `EventLoopWindowTarget`, so the host must use the same tao (and the wry it
 pairs with) as mbr: currently tao 0.38 and wry 0.58. mbr's `Cargo.toml` marks

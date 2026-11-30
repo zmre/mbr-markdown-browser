@@ -33,6 +33,8 @@ pub mod open_picker;
 pub mod pdf_cli;
 #[cfg(feature = "gui")]
 pub mod pdf_export;
+#[cfg(feature = "gui")]
+mod webview_data;
 
 #[cfg(feature = "watcher")]
 pub use mbr_server::watcher;

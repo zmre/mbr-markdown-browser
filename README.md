@@ -68,7 +68,7 @@ nix run --accept-flake-config github:zmre/mbr-markdown-browser -- /path/to/notes
 cargo install --git https://github.com/zmre/mbr-markdown-browser
 ```
 
-Or **download a pre-built binary** for macOS, Linux, or Windows from [Releases](https://github.com/zmre/mbr-markdown-browser/releases/latest).
+Or **download a pre-built binary** for macOS, Linux, or Windows from [Releases](https://github.com/zmre/mbr-markdown-browser/releases/latest). On Windows that is an installer (`.msi`, not code-signed, so SmartScreen asks you to confirm: **More info → Run anyway**) or a portable zip; see [Getting Started](https://zmre.github.io/mbr-markdown-browser/getting-started/#windows).
 
 `--accept-flake-config` opts in to the prebuilt binary cache. Without it Nix
 ignores the substituters this flake declares and compiles everything from

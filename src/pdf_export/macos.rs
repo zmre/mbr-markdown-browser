@@ -60,8 +60,8 @@ pub fn build_webview(
     builder: WebViewBuilder<'_>,
     window: &Window,
     _origins: &ExportOrigins,
-) -> Result<WebView, PdfError> {
-    builder.build(window).map_err(PdfError::WebView)
+) -> wry::Result<WebView> {
+    builder.build(window)
 }
 
 /// Light appearance on the export view only (never the app: the GUI's own

@@ -1,3 +1,12 @@
+// Windows: a GUI-subsystem executable, so a double-click opens the window and
+// no console beside it. `attach_parent_console` gives a terminal launch its
+// output back. Debug builds stay console programs (the terminal waits for
+// `cargo run`), as does a build without the GUI.
+#![cfg_attr(
+    all(windows, feature = "gui", not(debug_assertions)),
+    windows_subsystem = "windows"
+)]
+
 use std::path::Path;
 use std::process::ExitCode;
 
@@ -21,12 +30,53 @@ fn needs_folder_picker(path: &Path) -> bool {
 
     #[cfg(windows)]
     {
-        // On Windows, check for root drives or system directories
-        canonical.parent().is_none()
-            || canonical.starts_with(r"C:\Windows")
-            || canonical.starts_with(r"C:\Program Files")
-            || canonical.starts_with(r"C:\Program Files (x86)")
+        let exe_dir = std::env::current_exe()
+            .and_then(|exe| exe.canonicalize())
+            .ok()
+            .and_then(|exe| exe.parent().map(Path::to_path_buf));
+        windows_launch_needs_picker(&canonical, exe_dir.as_deref())
     }
+}
+
+/// Windows: whether a GUI launch at `canonical` (the working directory or the
+/// path argument, canonicalized) means "no folder was asked for": a drive
+/// root, the Windows or Program Files folders (a Start Menu shortcut), or the
+/// folder `mbr.exe` itself is in (a double-click on the exe, whose working
+/// directory is its own folder — an unzipped download would otherwise open
+/// as the repository).
+///
+/// `canonicalize` returns verbatim paths (`\\?\C:\…`), whose prefix never
+/// matches a plain `C:\…` one, so the prefix is dropped before comparing.
+#[cfg(all(feature = "gui", any(windows, test)))]
+fn windows_launch_needs_picker(canonical: &Path, exe_dir: Option<&Path>) -> bool {
+    let canonical = without_verbatim_prefix(canonical);
+    exe_dir.is_some_and(|dir| without_verbatim_prefix(dir) == canonical)
+        || canonical.parent().is_none()
+        || [
+            r"C:\Windows",
+            r"C:\Program Files",
+            r"C:\Program Files (x86)",
+        ]
+        .iter()
+        .any(|system| starts_with_ignoring_case(&canonical, system))
+}
+
+/// `\\?\C:\x` → `C:\x`; anything else (a UNC or plain path) unchanged.
+#[cfg(all(feature = "gui", any(windows, test)))]
+fn without_verbatim_prefix(path: &Path) -> std::path::PathBuf {
+    match path.to_str().and_then(|s| s.strip_prefix(r"\\?\")) {
+        Some(rest) if !rest.starts_with(r"UNC\") => rest.into(),
+        _ => path.to_path_buf(),
+    }
+}
+
+/// Windows paths are case-insensitive; compares as text, by whole segments.
+#[cfg(all(feature = "gui", any(windows, test)))]
+fn starts_with_ignoring_case(path: &Path, prefix: &str) -> bool {
+    let path = path.to_string_lossy().to_lowercase();
+    let prefix = prefix.to_lowercase();
+    path.strip_prefix(&prefix)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('\\'))
 }
 
 /// Runs mbr and turns a failure into a readable message and exit code 1.
@@ -36,6 +86,8 @@ fn needs_folder_picker(path: &Path) -> bool {
 /// an enum variant instead of telling the user what to do.
 #[tokio::main]
 async fn main() -> ExitCode {
+    #[cfg(all(windows, feature = "gui"))]
+    attach_parent_console();
     let args = cli::Args::parse_checked();
     // `--check-links-only` reserves 1 for "broken links found", so a check
     // that could not run (bad configuration, unreadable root) is 2.
@@ -48,11 +100,67 @@ async fn main() -> ExitCode {
     } else {
         ExitCode::FAILURE
     };
+    // A GUI launch from Explorer has no console, so on Windows its startup
+    // error is also shown in a dialog (and would otherwise be invisible).
+    #[cfg(all(windows, feature = "gui"))]
+    let gui_mode = args.is_gui_mode();
     match run(args).await {
         Ok(code) => code,
         Err(e) => {
-            eprintln!("{}", error_report(&e));
+            let report = error_report(&e);
+            eprintln!("{report}");
+            #[cfg(all(windows, feature = "gui"))]
+            if gui_mode {
+                browser::show_startup_error_dialog(&report);
+            }
             failure
+        }
+    }
+}
+
+/// Windows: attach to the console of the process that started mbr (a
+/// terminal), if there is one, so `println!`/`eprintln!` and the log reach it.
+///
+/// `mbr.exe` is a GUI-subsystem program (see the `windows_subsystem`
+/// attribute at the top), so Windows gives it no console of its own — that is
+/// what keeps a double-click from opening a console window beside the GUI.
+/// The tradeoff, in a terminal: the shell does not wait for a GUI program, so
+/// its prompt comes back at once and mbr's output lands after it, and
+/// `%ERRORLEVEL%`/`$LASTEXITCODE` are not mbr's unless the caller waits
+/// (`start /wait mbr …`, PowerShell's `Start-Process -Wait`; a program run
+/// through a pipe or by another program is always waited for).
+///
+/// Redirected handles are kept: whichever of stdin/stdout/stderr the parent
+/// already gave mbr (`mbr --pdf note.md --output - > note.pdf`, a pipe from a
+/// test harness) is put back after attaching, so only the missing ones point
+/// at the console. Nothing is reopened.
+#[cfg(all(windows, feature = "gui"))]
+fn attach_parent_console() {
+    use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+    use windows_sys::Win32::System::Console::{
+        ATTACH_PARENT_PROCESS, AttachConsole, GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE,
+        STD_OUTPUT_HANDLE, SetStdHandle,
+    };
+    let streams = [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE];
+    // SAFETY: plain Win32 calls with no pointers; every handle passed back to
+    // `SetStdHandle` is one `GetStdHandle` returned for the same stream.
+    unsafe {
+        let inherited = streams.map(|stream| {
+            let handle = GetStdHandle(stream);
+            (!handle.is_null() && handle != INVALID_HANDLE_VALUE).then_some(handle)
+        });
+        if inherited.iter().all(Option::is_some) {
+            // Everything redirected: a console would add nothing.
+            return;
+        }
+        // Fails when there is no parent console (Explorer): nothing to do.
+        if AttachConsole(ATTACH_PARENT_PROCESS) == 0 {
+            return;
+        }
+        for (stream, handle) in streams.into_iter().zip(inherited) {
+            if let Some(handle) = handle {
+                SetStdHandle(stream, handle);
+            }
         }
     }
 }
@@ -154,18 +262,10 @@ async fn run(args: cli::Args) -> Result<ExitCode, MbrError> {
         std::process::exit(0);
     }
 
-    // Determine if we're in GUI mode (no --server, --stdout, --build, --extract-video-metadata, --extract-pdf-cover flags)
-    #[cfg(all(feature = "gui", feature = "media-metadata"))]
-    let is_gui_mode = !args.server
-        && !args.stdout
-        && !args.build
-        && !args.check_links_only
-        && !args.pdf
-        && !args.extract_video_metadata
-        && !args.extract_pdf_cover;
-    #[cfg(all(feature = "gui", not(feature = "media-metadata")))]
-    let is_gui_mode =
-        !args.server && !args.stdout && !args.build && !args.check_links_only && !args.pdf;
+    // GUI mode: none of --server, --stdout, --build, --check-links-only,
+    // --pdf or the extract flags.
+    #[cfg(feature = "gui")]
+    let is_gui_mode = args.is_gui_mode();
     #[cfg(not(feature = "gui"))]
     let _is_gui_mode = false;
 
@@ -640,6 +740,28 @@ mod tests {
     fn test_needs_folder_picker_normal_path() {
         // A normal path like /Users/foo should not need folder picker
         assert!(!needs_folder_picker(Path::new("/Users/foo")));
+    }
+
+    #[test]
+    #[cfg(feature = "gui")]
+    fn test_windows_launch_needs_picker() {
+        let exe_dir = Path::new(r"\\?\C:\Users\me\Downloads\mbr");
+        let picker = |p: &str| windows_launch_needs_picker(Path::new(p), Some(exe_dir));
+        // The verbatim form canonicalize returns, any case.
+        assert!(picker(r"\\?\C:\Windows\System32"));
+        assert!(picker(r"\\?\c:\program files\mbr"));
+        assert!(picker(r"C:\Program Files (x86)\x"));
+        // Double-click on the exe: its own folder.
+        assert!(picker(r"\\?\C:\Users\me\Downloads\mbr"));
+        assert!(picker(r"C:\Users\me\Downloads\mbr"));
+        // A real folder, including one merely named like a system folder.
+        assert!(!picker(r"\\?\C:\Users\me\notes"));
+        assert!(!picker(r"\\?\C:\Windows-notes"));
+        assert!(!picker(r"\\?\UNC\server\share\notes"));
+        assert!(!windows_launch_needs_picker(
+            Path::new(r"\\?\C:\Users\me\notes"),
+            None
+        ));
     }
 
     #[test]

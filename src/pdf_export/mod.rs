@@ -79,7 +79,9 @@ use std::time::Duration;
 use tao::dpi::LogicalSize;
 use tao::event_loop::EventLoopWindowTarget;
 use tao::window::{Window, WindowBuilder};
-use wry::{NewWindowResponse, WebView, WebViewBuilder};
+use wry::{NewWindowResponse, WebView};
+
+use crate::webview_data::WebViewStorage;
 
 use crate::errors::PdfError;
 pub use crate::pdf_config::ReadySignal;
@@ -842,7 +844,12 @@ impl ExportSession {
 
         let ipc_sink = Arc::clone(&sink);
         let navigation_origins = origins.clone();
-        let builder = WebViewBuilder::new()
+        // Same data folder and environment options as the GUI's window, which
+        // WebView2 requires of two views sharing one (see `webview_data`).
+        let mut storage = WebViewStorage::new();
+        let data_dir = storage.data_dir();
+        let builder = storage
+            .builder()
             .with_url(url)
             .with_initialization_script_for_main_only(options.init_script(), true)
             .with_ipc_handler(move |request| {
@@ -872,7 +879,8 @@ impl ExportSession {
                 tracing::warn!("The export page tried to download {url}; refused");
                 false
             });
-        let webview = platform::build_webview(builder, &window, &origins)?;
+        let webview = platform::build_webview(builder, &window, &origins)
+            .map_err(|source| PdfError::WebView { data_dir, source })?;
         platform::prepare_export_view(&webview);
 
         let timer_sink = Arc::clone(&sink);

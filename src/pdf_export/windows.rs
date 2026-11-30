@@ -101,10 +101,10 @@ pub fn build_webview(
     builder: WebViewBuilder<'_>,
     window: &Window,
     origins: &ExportOrigins,
-) -> Result<WebView, PdfError> {
-    let webview = builder.build(window).map_err(PdfError::WebView)?;
+) -> wry::Result<WebView> {
+    let webview = builder.build(window)?;
     refuse_foreign_documents(&webview, origins.clone())
-        .map_err(|e| PdfError::WebView(wry::Error::WebView2Error(e.into())))?;
+        .map_err(|e| wry::Error::WebView2Error(e.into()))?;
     Ok(webview)
 }
 

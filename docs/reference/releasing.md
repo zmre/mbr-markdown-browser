@@ -7,7 +7,7 @@ order: 9
 # Releasing mbr
 
 Pushing a `vX.Y.Z` tag builds, signs, notarizes and publishes mbr's macOS DMG
-(and the Linux/Windows tarballs, the crate, and the Homebrew cask). `.github/workflows/release.yml`
+(and the Linux tarballs, the Windows installers and zips, the crate, and the Homebrew cask). `.github/workflows/release.yml`
 is the whole pipeline; this document is the part that cannot live in a comment
 — the one-time Apple setup, and what to do when notarization says no.
 
@@ -16,8 +16,11 @@ is the whole pipeline; this document is the part that cannot live in a comment
 One DMG, `mbr-macos-arm64.dmg` (mbr is Apple Silicon-only — see the `build`
 job's comment on why the Intel leg was dropped), built by `scripts/make-macos-
 dmg.sh` in the `package-dmg` job and attached to the GitHub Release alongside
-the Linux/Windows tarballs and the raw `mbr-macos-arm64.tar.gz`/`mbr-cli-macos-
-arm64.tar.gz` archives.
+the Linux tarballs, the Windows `.msi`/`.zip` files and the raw
+`mbr-macos-arm64.tar.gz`/`mbr-cli-macos-arm64.tar.gz` archives. The Windows
+files are **not signed** (no certificate): the `.msi` is built with WiX v6 by
+`scripts/build-msi.ps1` from `windows/mbr.wxs`, whose `UpgradeCode` must never
+change (it is how a newer installer replaces an older install).
 
 **Only the DMG is really signed.** `MBR.app` is ad-hoc signed inside the Nix
 sandbox at build time (`flake.nix`, both the `mbr-quicklook`/`mbr` derivations

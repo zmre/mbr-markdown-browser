@@ -1,0 +1,150 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  The Windows installer (mbr-windows-<arch>.msi), built by
+  scripts/build-msi.ps1 with WiX v6 in release.yml's and ci.yml's Windows jobs.
+
+  Per-machine, into Program Files\mbr, no installer dialogs (Windows shows its
+  own progress and UAC prompts). mbr keeps nothing in its install folder: the
+  WebView2 profile is per user under %LOCALAPPDATA%\mbr\WebView2
+  (src/webview_data.rs), which is what lets it run from Program Files at all.
+
+  Defines (wix build -d):
+    Version   x.y.z, numeric (a prerelease suffix is dropped by the script)
+    ExePath   the release mbr.exe
+    IconPath  windows/mbr.ico
+    LicensePath  LICENSE
+
+  UpgradeCode is fixed for the life of the product: it is what makes a newer
+  MSI replace an older install (MajorUpgrade) instead of installing beside it.
+  Never change it.
+-->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package
+    Name="mbr"
+    Manufacturer="Patrick Walsh"
+    Version="$(var.Version)"
+    UpgradeCode="BF0760E4-3D7A-4694-9FCC-7C6FF03DF9A5"
+    Scope="perMachine"
+    Language="1033"
+    Compressed="yes">
+
+    <SummaryInformation Description="mbr markdown browser" />
+
+    <!-- Same-version upgrades too, so a reinstall of a release candidate's
+         final build (both x.y.z to Windows Installer) replaces it. -->
+    <MajorUpgrade
+      AllowSameVersionUpgrades="yes"
+      DowngradeErrorMessage="A newer version of mbr is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+
+    <!-- Add/Remove Programs (Settings > Apps): icon and links. -->
+    <Icon Id="mbr.ico" SourceFile="$(var.IconPath)" />
+    <Property Id="ARPPRODUCTICON" Value="mbr.ico" />
+    <Property Id="ARPURLINFOABOUT" Value="https://zmre.github.io/mbr-markdown-browser/" />
+    <Property Id="ARPHELPLINK" Value="https://github.com/zmre/mbr-markdown-browser/issues" />
+    <Property Id="ARPNOMODIFY" Value="1" />
+
+    <StandardDirectory Id="ProgramFiles6432Folder">
+      <Directory Id="INSTALLFOLDER" Name="mbr" />
+    </StandardDirectory>
+
+    <Feature Id="Main">
+      <ComponentGroupRef Id="AppFiles" />
+      <ComponentGroupRef Id="ShellIntegration" />
+    </Feature>
+  </Package>
+
+  <Fragment>
+    <ComponentGroup Id="AppFiles" Directory="INSTALLFOLDER">
+      <Component>
+        <File Id="MbrExe" Name="mbr.exe" Source="$(var.ExePath)" KeyPath="yes">
+          <!-- Start Menu. Its working directory is the install folder, which
+               mbr reads as "no folder asked for" and answers with the folder
+               picker (main.rs, windows_launch_needs_picker). -->
+          <Shortcut
+            Id="StartMenuShortcut"
+            Directory="ProgramMenuFolder"
+            Name="mbr"
+            Description="Browse a folder of markdown notes"
+            WorkingDirectory="INSTALLFOLDER"
+            Icon="mbr.ico"
+            Advertise="yes" />
+        </File>
+      </Component>
+      <Component>
+        <File Id="License" Name="LICENSE.txt" Source="$(var.LicensePath)" KeyPath="yes" />
+      </Component>
+    </ComponentGroup>
+  </Fragment>
+
+  <!--
+    Shell integration, all under HKLM (per-machine) and removed on uninstall.
+
+    .md is *offered*, not taken: mbr's ProgID is listed in .md's
+    OpenWithProgids and in mbr's registered Capabilities, so it appears under
+    "Open with" and in Settings > Default apps, and the user chooses. The
+    default handler of .md is never written (Windows 10 and 11 ignore an
+    installer's attempt anyway). Only .md: other markdown extensions
+    (.markdown, .mkd, …) render only in repositories whose
+    `markdown_extensions` config lists them, so offering them would open most
+    such files as unrendered text.
+
+    A file opens with `mbr.exe -g "<file>"`: the GUI on that note, in the
+    repository found above it (the same as `mbr -g note.md`).
+    A folder ("Open in mbr", right-click on a folder or inside one) opens that
+    folder.
+  -->
+  <Fragment>
+    <ComponentGroup Id="ShellIntegration" Directory="INSTALLFOLDER">
+      <Component Id="MarkdownProgId">
+        <RegistryKey Root="HKLM" Key="Software\Classes\mbr.Markdown">
+          <RegistryValue Type="string" Value="Markdown document" KeyPath="yes" />
+          <RegistryValue Name="FriendlyTypeName" Type="string" Value="Markdown document" />
+          <RegistryValue Key="DefaultIcon" Type="string" Value="&quot;[#MbrExe]&quot;,0" />
+          <RegistryValue Key="shell\open\command" Type="string"
+            Value="&quot;[#MbrExe]&quot; -g &quot;%1&quot;" />
+        </RegistryKey>
+        <RegistryValue Root="HKLM" Key="Software\Classes\.md\OpenWithProgids"
+          Name="mbr.Markdown" Type="string" Value="" />
+      </Component>
+
+      <Component Id="ApplicationRegistration">
+        <!-- "Open with" lists mbr by its friendly name and only for .md. -->
+        <RegistryKey Root="HKLM" Key="Software\Classes\Applications\mbr.exe">
+          <RegistryValue Name="FriendlyAppName" Type="string" Value="mbr" KeyPath="yes" />
+          <RegistryValue Key="SupportedTypes" Name=".md" Type="string" Value="" />
+          <RegistryValue Key="DefaultIcon" Type="string" Value="&quot;[#MbrExe]&quot;,0" />
+          <RegistryValue Key="shell\open\command" Type="string"
+            Value="&quot;[#MbrExe]&quot; -g &quot;%1&quot;" />
+        </RegistryKey>
+        <!-- Settings > Default apps > mbr. -->
+        <RegistryKey Root="HKLM" Key="Software\mbr\Capabilities">
+          <RegistryValue Name="ApplicationName" Type="string" Value="mbr" />
+          <RegistryValue Name="ApplicationDescription" Type="string"
+            Value="Browse, search and present folders of markdown notes." />
+          <RegistryValue Name="ApplicationIcon" Type="string" Value="&quot;[#MbrExe]&quot;,0" />
+          <RegistryValue Key="FileAssociations" Name=".md" Type="string" Value="mbr.Markdown" />
+        </RegistryKey>
+        <RegistryValue Root="HKLM" Key="Software\RegisteredApplications"
+          Name="mbr" Type="string" Value="Software\mbr\Capabilities" />
+      </Component>
+
+      <Component Id="FolderContextMenu">
+        <!-- Right-click a folder (%1) or a folder's background (%V). On
+             Windows 11 these sit under "Show more options". -->
+        <RegistryKey Root="HKLM" Key="Software\Classes\Directory\shell\mbr">
+          <RegistryValue Type="string" Value="Open in mbr" KeyPath="yes" />
+          <RegistryValue Name="Icon" Type="string" Value="&quot;[#MbrExe]&quot;,0" />
+          <RegistryValue Key="command" Type="string"
+            Value="&quot;[#MbrExe]&quot; -g &quot;%1&quot;" />
+        </RegistryKey>
+        <RegistryKey Root="HKLM" Key="Software\Classes\Directory\Background\shell\mbr">
+          <RegistryValue Type="string" Value="Open in mbr" />
+          <RegistryValue Name="Icon" Type="string" Value="&quot;[#MbrExe]&quot;,0" />
+          <RegistryValue Key="command" Type="string"
+            Value="&quot;[#MbrExe]&quot; -g &quot;%V&quot;" />
+        </RegistryKey>
+      </Component>
+    </ComponentGroup>
+  </Fragment>
+</Wix>
