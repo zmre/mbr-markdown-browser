@@ -112,7 +112,7 @@ regex = "1.13"
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "json", "stream"] }
 rpassword = "7"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
-scraper = "0.27"
+scraper = "0.29"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 sha2 = "0.11"
@@ -136,9 +136,9 @@ webpki-roots = "1"
 yaml-rust2 = { version = "0.13", default-features = false }
 
 # GUI stack (the `mbr` binary's `gui` feature).
-gio = "0.18"
-gtk = "0.18"
-muda = "0.21"
+gio = "0.22"
+gtk = "0.19"
+muda = "0.22"
 # `pdf_export`'s macOS backend: the print delegate (`define_class!`). Already in
 # the tree at this version via tao/wry/muda, so naming it adds no crate.
 objc2 = "0.6.5"
@@ -154,19 +154,19 @@ objc2-web-kit = { version = "0.3.2", default-features = false }
 # the wrong `comctl32.dll` and Windows refuses to start the process at all
 # (`STATUS_ENTRYPOINT_NOT_FOUND`), for every invocation, not just the ones
 # that show the dialog. See `open_picker.rs`'s module doc comment.
-rfd = "0.17"
+rfd = "0.18"
 # EMBEDDING CONTRACT: wry and tao (`wry` below) are part of this library's
 # public API. A host application exports PDFs with
 # `pdf_export::ExportSession::start(&EventLoopWindowTarget<T>, …)`, passing a
 # window target from its own tao event loop, so the host must depend on the
-# same tao (and the wry it implies) as this crate: today tao 0.37 and wry 0.57.
+# same tao (and the wry it implies) as this crate: today tao 0.38 and wry 0.58.
 # Bump them together, and treat a bump as a breaking change for hosts
 # (Ledgeline Invoicer moves with mbr). See docs/features/pdf-export.md,
 # "Exporting PDFs from a host application".
-tao = "0.37.0"
+tao = "0.38.0"
 # `pdf_export`'s Linux backend: `webkit2gtk::PrintOperation`. Already in the
 # tree at exactly this version via wry, so naming it adds no crate.
-webkit2gtk = "2.0.2"
+webkit2gtk = "3.0.0"
 # `pdf_export`'s Windows backend: `ICoreWebView2_7::PrintToPdf`, its print
 # settings and completion handler, and the user's locale for the default
 # paper. Both already in the tree at these versions via wry.
@@ -174,11 +174,10 @@ webview2-com = "0.39.1"
 windows = { version = "0.62.2", default-features = false }
 windows-sys = "0.61.2"
 # Embedding contract: moves with tao above (a host's event loop is passed in).
-wry = { version = "0.57", features = ["devtools"] }
+wry = { version = "0.58", features = ["devtools"] }
 
 # Dev/bench only.
 criterion = { version = "0.8", features = ["async_tokio"] }
-filetime = "0.2"
 flate2 = "1.0"
 proptest = "1.11"
 
@@ -309,7 +308,7 @@ wry = { workspace = true, optional = true }
 gio = { workspace = true, optional = true }
 # `browser`: the menu bar is a `GtkMenuBar` inside the window on Linux, so
 # hiding it (and making the hide survive a later `show_all()`) needs `WidgetExt`.
-# Same situation as gio above — gtk 0.18.2 is already in the tree via
+# Same situation as gio above — gtk 0.19 is already in the tree via
 # tao/muda/webkit2gtk at this exact version, so naming it adds no crate.
 gtk = { workspace = true, optional = true }
 muda = { workspace = true, features = ["gtk3"], optional = true }
@@ -385,7 +384,6 @@ uniffi = { workspace = true, features = ["cli"], optional = true }
 [dev-dependencies]
 chrono.workspace = true
 criterion.workspace = true
-filetime.workspace = true
 flate2.workspace = true
 # `tests/pdf_export.rs` reads the exported PDF. Already a dependency of mbr-core.
 lopdf.workspace = true

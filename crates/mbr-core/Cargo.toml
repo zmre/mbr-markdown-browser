@@ -77,7 +77,6 @@ pdfium-render = { workspace = true, optional = true }
 tempfile = { workspace = true, optional = true } # Collision-free temp files for HLS segment transcoding
 
 [dev-dependencies]
-filetime.workspace = true
 proptest.workspace = true
 tempfile.workspace = true
 # `test_support` captures log output in unit tests.

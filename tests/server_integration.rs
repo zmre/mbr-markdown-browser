@@ -4961,7 +4961,7 @@ async fn test_pdf_cover_serves_from_sidecar() {
 
     // Touch the sidecar to ensure it's newer than the PDF
     let now = std::time::SystemTime::now();
-    filetime::set_file_mtime(&sidecar_path, filetime::FileTime::from_system_time(now)).unwrap();
+    set_mtime(&sidecar_path, now);
 
     let server = TestServer::start(&repo).await;
     let response = server.get("/docs/test.pdf.cover.jpg").await;
@@ -5010,15 +5010,11 @@ async fn test_pdf_cover_stale_sidecar_serves_gracefully() {
 
     // Make the sidecar older than the PDF (stale)
     let old_time = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1000000000);
-    filetime::set_file_mtime(
-        &sidecar_path,
-        filetime::FileTime::from_system_time(old_time),
-    )
-    .unwrap();
+    set_mtime(&sidecar_path, old_time);
 
     // Now touch the PDF to make it newer than the sidecar
     let now = std::time::SystemTime::now();
-    filetime::set_file_mtime(&pdf_path, filetime::FileTime::from_system_time(now)).unwrap();
+    set_mtime(&pdf_path, now);
 
     let server = TestServer::start(&repo).await;
     let response = server.get("/docs/test.pdf.cover.jpg").await;
@@ -13125,4 +13121,13 @@ async fn test_raw_html_policy_applies_to_page_renders() {
     let html = server.get_text("/notes/evil/").await;
     assert_html_contains(&html, "&lt;script&gt;alert('note')&lt;/script&gt;");
     assert_html_not_contains(&html, "<b>kept</b>");
+}
+
+/// Sets `path`'s modification time (std's `File::set_modified`; `filetime`'s
+/// `set_file_mtime` is deprecated in its favour). Only the PDF cover sidecar
+/// tests use it.
+#[cfg(feature = "media-metadata")]
+fn set_mtime(path: &std::path::Path, time: std::time::SystemTime) {
+    let file = std::fs::File::options().write(true).open(path).unwrap();
+    file.set_modified(time).unwrap();
 }

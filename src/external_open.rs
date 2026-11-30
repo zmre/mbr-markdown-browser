@@ -603,7 +603,7 @@ fn reveal_impl(path: &Path) -> Result<(), ExternalOpenError> {
 /// file selected in its folder.
 #[cfg(target_os = "linux")]
 fn show_items_over_dbus(path: &Path) -> Result<(), gio::glib::Error> {
-    use gio::glib::ToVariant;
+    use gio::glib::prelude::ToVariant;
 
     const FILE_MANAGER: &str = "org.freedesktop.FileManager1";
     let connection = gio::bus_get_sync(gio::BusType::Session, None::<&gio::Cancellable>)?;
