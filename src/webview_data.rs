@@ -16,12 +16,17 @@
 //! arguments, extensions, scroll-bar style), so they share it. Keep it that
 //! way: an environment option set on one of them must be set on all.
 //!
+//! **A host application may choose the export view's folder.** A program
+//! that links mbr and runs `pdf_export::ExportSession` on its own loop can
+//! name a folder with `ExportViewOptions::with_webview_data_dir` (its own app
+//! folder, or the one its own webviews use). Sharing one with its own
+//! webviews works only if those set no environment option either; see that
+//! method.
+//!
 //! macOS and Linux are unchanged: their builders are plain
 //! [`WebViewBuilder::new`] (WKWebView's and WebKitGTK's own defaults).
 
-#[cfg(any(windows, test))]
-use std::path::Path;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use wry::WebViewBuilder;
 
@@ -48,6 +53,20 @@ pub(crate) fn windows_data_dir(
         .join("WebView2")
 }
 
+/// The folder a webview's storage uses on Windows: `requested` as given (a
+/// host's choice), else mbr's own, [`windows_data_dir`].
+#[cfg(any(windows, test))]
+fn chosen_data_dir(
+    requested: Option<&Path>,
+    local_app_data: Option<&std::ffi::OsStr>,
+    temp_dir: &Path,
+) -> PathBuf {
+    requested.map_or_else(
+        || windows_data_dir(local_app_data, temp_dir),
+        Path::to_path_buf,
+    )
+}
+
 /// The data folder every webview in this process uses (Windows), or nothing
 /// (elsewhere). Build each webview with [`WebViewStorage::builder`] and keep
 /// the storage alive until it is built.
@@ -57,13 +76,23 @@ pub(crate) struct WebViewStorage {
 }
 
 impl WebViewStorage {
-    /// Resolves (and creates) the data folder. Creation failing is only
-    /// logged: WebView2 tries again itself, and its error (which names
-    /// the folder, see [`Self::data_dir`]) says why.
+    /// mbr's own data folder, [`windows_data_dir`].
     pub(crate) fn new() -> Self {
+        Self::with_data_dir(None)
+    }
+
+    /// `data_dir` when given (a host application's choice for the PDF export
+    /// view, `ExportViewOptions::with_webview_data_dir`), else mbr's own.
+    /// Resolves (and creates) the folder on Windows; creation failing is only
+    /// logged: WebView2 tries again itself, and its error (which names the
+    /// folder, see [`Self::data_dir`]) says why. Elsewhere `data_dir` is
+    /// ignored: WKWebView has no data folder, and handing one to WebKitGTK
+    /// would give the view a separate profile from the platform default.
+    pub(crate) fn with_data_dir(data_dir: Option<&Path>) -> Self {
         #[cfg(windows)]
         {
-            let dir = windows_data_dir(
+            let dir = chosen_data_dir(
+                data_dir,
                 std::env::var_os("LOCALAPPDATA").as_deref(),
                 &std::env::temp_dir(),
             );
@@ -79,6 +108,7 @@ impl WebViewStorage {
         }
         #[cfg(not(windows))]
         {
+            let _ = data_dir;
             Self {}
         }
     }
@@ -133,6 +163,30 @@ mod tests {
         assert_eq!(
             windows_data_dir(Some(OsStr::new("relative\\Local")), &temp),
             expected
+        );
+    }
+
+    #[test]
+    fn a_requested_data_dir_is_used_as_given() {
+        let requested = std::env::temp_dir().join("Host App").join("WebView2");
+        let local = std::env::temp_dir().join("Local");
+        assert_eq!(
+            chosen_data_dir(
+                Some(&requested),
+                Some(local.as_os_str()),
+                &std::env::temp_dir()
+            ),
+            requested
+        );
+    }
+
+    #[test]
+    fn no_requested_data_dir_is_mbrs_own() {
+        let local = std::env::temp_dir().join("Local");
+        let temp = std::env::temp_dir().join("t");
+        assert_eq!(
+            chosen_data_dir(None, Some(local.as_os_str()), &temp),
+            windows_data_dir(Some(local.as_os_str()), &temp)
         );
     }
 }
