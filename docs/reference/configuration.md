@@ -1841,7 +1841,10 @@ read-only mount of that one file.
 directory mount's target is watched as well, and a change inside it is reported
 at the link's location, so a new video in `~/Movies` appears without a restart.
 Up to 32 mounts are watched; further ones are served without live reload. On
-macOS the watch is an FSEvents stream (cheap at any size); on Linux inotify
+macOS the watch is an FSEvents stream (cheap at any size), but a process may
+hold only about one watched folder per twelve open files it is allowed (21 at
+the common limit of 256, `ulimit -n`); past that, mbr logs a warning and serves
+the mount without live reload. On Linux inotify
 needs one watch per directory, counted against `fs.inotify.max_user_watches`, so
 a mount of a very large tree can exhaust it — mbr then logs a warning and serves
 the mount without live reload. Links created while the server runs are found by
