@@ -351,7 +351,10 @@ describe('found by roundtrip-check (the rt-* fixtures hold the untouched round t
 
   it('a paragraph spelled differently but read the same keeps its spelling until edited', async () => {
     expect(await afterTyping('AT\\&T ~x~\n\nOther\n', 'Other', 5, '!')).toBe('AT\\&T ~x~\n\nOther!\n');
-    expect(await afterTyping('AT\\&T ~x~\n\nOther\n', 'AT', 2, 'X')).toBe('ATX&T ~~x~~\n\nOther\n');
+    // Edited, the paragraph is the printer's (`~~x~~`), but the escape the
+    // author wrote stays (`minimal-escapes.ts`): Milkdown 7.23.1's text
+    // handler prints `\&` before a letter, where 7.23.0 printed a bare `&`.
+    expect(await afterTyping('AT\\&T ~x~\n\nOther\n', 'AT', 2, 'X')).toBe('ATX\\&T ~~x~~\n\nOther\n');
   });
 
   it('a lazy line stays lazy until its paragraph is edited', async () => {

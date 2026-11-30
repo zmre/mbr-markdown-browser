@@ -313,22 +313,27 @@ mod tests {
         assert_eq!(large - small, 100);
     }
 
+    /// Sets `path`'s modification time to `secs` after the Unix epoch.
+    fn set_mtime(path: &std::path::Path, secs: u64) {
+        let file = std::fs::File::options().write(true).open(path).unwrap();
+        file.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs))
+            .unwrap();
+    }
+
     #[test]
     fn test_cache_key_with_mtime_changes_on_edit() {
         // Regression for #13: editing the source file must change the key so a
         // stale entry is missed and metadata is re-extracted.
-        use filetime::{FileTime, set_file_mtime};
-
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("clip.mp4");
         std::fs::write(&file, b"first").unwrap();
 
-        set_file_mtime(&file, FileTime::from_unix_time(1_000_000, 0)).unwrap();
+        set_mtime(&file, 1_000_000);
         let key_before = cache_key_with_mtime(&file, "cover");
 
         // Simulate an edit with a newer modification time.
         std::fs::write(&file, b"second-edit").unwrap();
-        set_file_mtime(&file, FileTime::from_unix_time(2_000_000, 0)).unwrap();
+        set_mtime(&file, 2_000_000);
         let key_after = cache_key_with_mtime(&file, "cover");
 
         assert_ne!(
@@ -341,13 +346,11 @@ mod tests {
     fn test_mtime_scoped_negative_entry_misses_after_edit() {
         // A cached `NotAvailable` result stored under an mtime-scoped key must
         // not persist across edits: after the file changes, the new key misses.
-        use filetime::{FileTime, set_file_mtime};
-
         let cache = VideoMetadataCache::new(1024 * 1024);
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("clip.mp4");
         std::fs::write(&file, b"first").unwrap();
-        set_file_mtime(&file, FileTime::from_unix_time(1_000_000, 0)).unwrap();
+        set_mtime(&file, 1_000_000);
 
         let key_before = cache_key_with_mtime(&file, "cover");
         cache.insert(key_before.clone(), CachedMetadata::NotAvailable);
@@ -358,7 +361,7 @@ mod tests {
 
         // Editing the file yields a fresh key that misses the stale negative.
         std::fs::write(&file, b"second-edit").unwrap();
-        set_file_mtime(&file, FileTime::from_unix_time(2_000_000, 0)).unwrap();
+        set_mtime(&file, 2_000_000);
         let key_after = cache_key_with_mtime(&file, "cover");
         assert!(cache.get(&key_after).is_none());
     }

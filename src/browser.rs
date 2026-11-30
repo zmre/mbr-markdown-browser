@@ -1245,9 +1245,9 @@ pub fn launch_browser(launch: InitialLaunch) -> Result<(), BrowserError> {
 
     // Set up menu event handler
     let proxy = event_loop.create_proxy();
-    MenuEvent::set_event_handler(Some(move |event| {
+    MenuEvent::set_event_handler(Some(Arc::new(move |event| {
         let _ = proxy.send_event(UserEvent::MenuEvent(event));
-    }));
+    })));
 
     // Build the menu bar
     let MenuHandles {

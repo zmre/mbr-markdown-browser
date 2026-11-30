@@ -35,6 +35,13 @@ pub mod quicklook;
 #[cfg(feature = "mobile")]
 pub mod mobile;
 
+// Off Apple without `mobile` this crate is empty, and cargo's
+// `unused_dependencies` lint (1.100+) then reports `mbr-core`, which CI's
+// Windows job denies. The dependency cannot be made Apple-only: `mobile`
+// builds (and is tested) on every target. Mark it used where nothing else does.
+#[cfg(not(any(target_vendor = "apple", feature = "mobile")))]
+use mbr_core as _;
+
 // QuickLook, the desktop server and the iOS core load the same media for the
 // same references; each column runs where its code is built.
 #[cfg(all(test, any(target_vendor = "apple", feature = "mobile")))]

@@ -454,7 +454,7 @@ send a `Content-Security-Policy` with the pages for those.
 
 **Keep tao and wry in step.** `ExportSession::start` takes tao's
 `EventLoopWindowTarget`, so the host must use the same tao (and the wry it
-pairs with) as mbr: currently tao 0.37 and wry 0.57. mbr's `Cargo.toml` marks
+pairs with) as mbr: currently tao 0.38 and wry 0.58. mbr's `Cargo.toml` marks
 them as an embedding contract, and they move together.
 
 ## Linux without a display
