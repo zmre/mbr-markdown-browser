@@ -206,8 +206,10 @@ avoids the quarantine flag entirely, since they do not set it.
 ### Windows
 
 Download the installer matching your machine — `mbr-windows-x86_64.msi` on
-Intel and AMD, `mbr-windows-aarch64.msi` on ARM64 — and open it. It installs
-mbr into Program Files for all users, with:
+Intel and AMD, `mbr-windows-aarch64.msi` on ARM64 — and open it. Click
+**Next**, then **Install** (Windows asks for administrator approval), and the
+last page's **Launch mbr** box (checked) starts mbr when you click **Finish**.
+It installs mbr into Program Files for all users, with:
 
 * a Start Menu entry (with mbr's icon), which asks for a folder or file to open;
 
@@ -221,7 +223,9 @@ mbr into Program Files for all users, with:
 The installer is **not code-signed**, so Windows SmartScreen stops it the first
 time with "Windows protected your PC": click **More info**, then **Run
 anyway**. A newer installer replaces an installed older version. To uninstall,
-use **Settings → Apps → Installed apps → mbr → Uninstall**.
+use **Settings → Apps → Installed apps → mbr → Uninstall**. For an unattended
+install, `msiexec /i mbr-windows-x86_64.msi /qn` (from an administrator
+prompt) shows no pages and starts nothing.
 
 The **portable** alternative is the zip (`mbr-windows-x86_64.zip`,
 `mbr-windows-aarch64.zip`): unzip it anywhere and double-click `mbr.exe`.

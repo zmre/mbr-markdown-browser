@@ -312,8 +312,9 @@ jobs:
 
   # Windows release build. Nix is unavailable on Windows, so this uses the
   # rustup toolchain pinned by rust-toolchain.toml. It packages an installer
-  # (.msi, WiX v6 via scripts/build-msi.ps1: Program Files, Start Menu, "Open
-  # with" for .md, Add/Remove Programs) and the same exe as a portable .zip.
+  # (.msi, WiX v6 via scripts/build-msi.ps1: Welcome/Ready/Finish pages with
+  # "Launch mbr", Program Files, Start Menu, "Open with" for .md, Add/Remove
+  # Programs) and the same exe as a portable .zip.
   # Neither is code-signed, so SmartScreen warns on first run.
   # `media-metadata` is off — see the note on the Windows job in ci.yml.
   # `build-components` is listed explicitly even though this job does not use its
@@ -741,8 +742,9 @@ jobs:
           ```
 
           **Windows (installer):** download `mbr-windows-x86_64.msi` (or
-          `mbr-windows-aarch64.msi` on ARM64) and open it. It installs mbr into
-          Program Files with a Start Menu entry, adds mbr to **Open with** for
+          `mbr-windows-aarch64.msi` on ARM64) and open it: **Next**,
+          **Install**, then **Finish** (with **Launch mbr** checked, mbr
+          starts). It installs mbr into Program Files with a Start Menu entry, adds mbr to **Open with** for
           `.md` files, and adds **Open in mbr** to folders' right-click menu
           (under **Show more options** on Windows 11). Starting mbr from the
           Start Menu asks which folder or file to open.

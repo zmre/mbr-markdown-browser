@@ -9,6 +9,12 @@
 # x64 and arm64 packages alike). Pinned below; installed if `wix` is not on
 # PATH or is another version. WiX 7 needs its maintenance-fee EULA accepted,
 # so stay on 6 unless that is settled. cargo-wix drives WiX 3 only.
+#
+# Extensions: WixToolset.UI.wixext (the installer dialogs) and
+# WixToolset.Util.wixext (the finish page's "Launch mbr"), pinned to the same
+# version as the tool and added to the global extension cache
+# (%USERPROFILE%\.wix\extensions) only when that exact version is not there,
+# so a rerun needs no network.
 
 param(
     [Parameter(Mandatory = $true)]
@@ -58,12 +64,31 @@ if ((Get-WixVersion) -ne $WixVersion) {
     }
 }
 
+$extensions = @('WixToolset.UI.wixext', 'WixToolset.Util.wixext') |
+    ForEach-Object { "$_/$WixVersion" }
+
+foreach ($ext in $extensions) {
+    # `wix extension list -g <id>/<version>` prints "<id> <version>" when it
+    # is cached, with " (damaged)" when its files are missing; anything else
+    # (nothing, damaged, unparsable) just adds it again.
+    $id, $version = $ext -split '/', 2
+    $listed = (& wix extension list -g $ext | Out-String)
+    $present = ($listed -split "`r?`n") | Where-Object { $_.Trim() -eq "$id $version" }
+    if (-not $present) {
+        Write-Host "Adding WiX extension $ext..."
+        & wix extension add -g $ext
+        if ($LASTEXITCODE -ne 0) { throw "wix extension add $ext failed ($LASTEXITCODE)" }
+    }
+}
+
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $exePath = (Resolve-Path $Exe).Path
 
 Write-Host "Building $Output (version $msiVersion, $wixArch) from $exePath"
 & wix build (Join-Path $root 'windows\mbr.wxs') `
     -arch $wixArch `
+    -ext $extensions[0] `
+    -ext $extensions[1] `
     -d "Version=$msiVersion" `
     -d "ExePath=$exePath" `
     -d "IconPath=$(Join-Path $root 'windows\mbr.ico')" `

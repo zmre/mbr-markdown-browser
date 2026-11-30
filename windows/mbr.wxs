@@ -3,8 +3,10 @@
   The Windows installer (mbr-windows-<arch>.msi), built by
   scripts/build-msi.ps1 with WiX v6 in release.yml's and ci.yml's Windows jobs.
 
-  Per-machine, into Program Files\mbr, no installer dialogs (Windows shows its
-  own progress and UAC prompts). mbr keeps nothing in its install folder: the
+  Per-machine, into Program Files\mbr, with WixUI's standard dialogs and no
+  license page (MbrUI below): Welcome, Ready to install (the UAC shield),
+  progress, and a finish page whose "Launch mbr" checkbox starts mbr.
+  mbr keeps nothing in its install folder: the
   WebView2 profile is per user under %LOCALAPPDATA%\mbr\WebView2
   (src/webview_data.rs), which is what lets it run from Program Files at all.
 
@@ -13,6 +15,10 @@
     ExePath   the release mbr.exe
     IconPath  windows/mbr.ico
     LicensePath  LICENSE
+
+  Extensions (wix build -ext, pinned to the WiX version by the script):
+    WixToolset.UI.wixext    the dialogs (WixUI_Common, WelcomeDlg, ...)
+    WixToolset.Util.wixext  WixUnelevatedShellExec, for "Launch mbr"
 
   UpgradeCode is fixed for the life of the product: it is what makes a newer
   MSI replace an older install (MajorUpgrade) instead of installing beside it.
@@ -52,7 +58,102 @@
       <ComponentGroupRef Id="AppFiles" />
       <ComponentGroupRef Id="ShellIntegration" />
     </Feature>
+
+    <UIRef Id="MbrUI" />
+
+    <!-- The finish page's "Launch mbr" checkbox (ExitDialog's
+         OptionalCheckBox), checked by default. ExitDialog shows it only on a
+         first install or an upgrade (NOT Installed), never on repair or
+         removal. -->
+    <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOXTEXT" Value="Launch mbr" />
+    <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOX" Value="1" />
+
+    <!--
+      Starts the installed mbr.exe from the finish page (published on its
+      Finish button in MbrUI). An immediate action run from a dialog event
+      executes in the msiexec *client* process, the one showing the dialogs,
+      which for a per-machine install started from Explorer is not elevated:
+      only the execute sequence runs in the elevated service. But a client
+      started from an elevated prompt is elevated, so this is
+      WixUnelevatedShellExec, not WixShellExec: it launches through the
+      desktop shell (Explorer, IShellDispatch2::ShellExecute), i.e. as the
+      logged-in user with a normal token whatever the client's. Its working
+      directory is the target's folder, the install folder, which mbr reads
+      as "no folder asked for" and answers with the folder picker, exactly
+      as from the Start Menu. The target is formatted at run time, so
+      [#MbrExe] is the installed path.
+
+      Return="ignore": a failed launch (no Explorer running, say) must not
+      turn a finished install into an error. A silent or basic-UI install
+      (msiexec /qn, /qb) shows no dialogs, so nothing is launched.
+    -->
+    <Property Id="WixUnelevatedShellExecTarget" Value="[#MbrExe]" />
+    <CustomAction
+      Id="LaunchMbr"
+      BinaryRef="Wix4UtilCA_$(sys.BUILDARCHSHORT)"
+      DllEntry="WixUnelevatedShellExec"
+      Execute="immediate"
+      Return="ignore" />
   </Package>
+
+  <!--
+    MbrUI: WixUI_Minimal (WixToolset.UI.wixext 6.0.2,
+    src/ext/UI/wixlib/WixUI_Minimal.wxs) with WelcomeDlg + VerifyReadyDlg in
+    place of WelcomeEulaDlg, i.e. without its license page. mbr is GPL-3.0,
+    which asks nothing of a user who runs it (section 9: acceptance is not
+    required to receive or run a copy), so an "I accept the terms" checkbox
+    would misstate the license; LICENSE.txt is installed beside mbr.exe
+    instead. The Next/Back wiring of the first-install path is
+    WixUI_InstallDir's with InstallDirDlg removed, the documented way to drop
+    a dialog from a set; maintenance (repair/remove from the .msi) and patch
+    paths are WixUI_Minimal's. Its <Property Id="ARPNOMODIFY"> is left out:
+    the Package sets it.
+
+    WixUI's own localization (en-US) and default bitmaps are used.
+  -->
+  <Fragment>
+    <UI Id="MbrUI">
+      <TextStyle Id="WixUI_Font_Normal" FaceName="Tahoma" Size="8" />
+      <TextStyle Id="WixUI_Font_Bigger" FaceName="Tahoma" Size="12" />
+      <TextStyle Id="WixUI_Font_Title" FaceName="Tahoma" Size="9" Bold="yes" />
+
+      <Property Id="DefaultUIFont" Value="WixUI_Font_Normal" />
+
+      <DialogRef Id="ErrorDlg" />
+      <DialogRef Id="FatalError" />
+      <DialogRef Id="FilesInUse" />
+      <DialogRef Id="MsiRMFilesInUse" />
+      <DialogRef Id="PrepareDlg" />
+      <DialogRef Id="ProgressDlg" />
+      <DialogRef Id="ResumeDlg" />
+      <DialogRef Id="UserExit" />
+      <DialogRef Id="WelcomeDlg" />
+      <DialogRef Id="VerifyReadyDlg" />
+      <DialogRef Id="MaintenanceWelcomeDlg" />
+      <DialogRef Id="MaintenanceTypeDlg" />
+      <DialogRef Id="ExitDialog" />
+
+      <!-- Launch before the dialog closes (EndDialog is Order 999). -->
+      <Publish Dialog="ExitDialog" Control="Finish" Event="DoAction" Value="LaunchMbr" Order="1"
+        Condition="WIXUI_EXITDIALOGOPTIONALCHECKBOX = 1 AND NOT Installed" />
+      <Publish Dialog="ExitDialog" Control="Finish" Event="EndDialog" Value="Return" Order="999" />
+
+      <Publish Dialog="WelcomeDlg" Control="Next" Event="NewDialog" Value="VerifyReadyDlg" Condition="NOT Installed" />
+      <Publish Dialog="WelcomeDlg" Control="Next" Event="NewDialog" Value="VerifyReadyDlg" Condition="Installed AND PATCH" />
+
+      <Publish Dialog="VerifyReadyDlg" Control="Back" Event="NewDialog" Value="WelcomeDlg" Order="1" Condition="NOT Installed" />
+      <Publish Dialog="VerifyReadyDlg" Control="Back" Event="NewDialog" Value="MaintenanceTypeDlg" Order="2" Condition="Installed AND NOT PATCH" />
+      <Publish Dialog="VerifyReadyDlg" Control="Back" Event="NewDialog" Value="WelcomeDlg" Order="2" Condition="Installed AND PATCH" />
+
+      <Publish Dialog="MaintenanceWelcomeDlg" Control="Next" Event="NewDialog" Value="MaintenanceTypeDlg" />
+
+      <Publish Dialog="MaintenanceTypeDlg" Control="RepairButton" Event="NewDialog" Value="VerifyReadyDlg" />
+      <Publish Dialog="MaintenanceTypeDlg" Control="RemoveButton" Event="NewDialog" Value="VerifyReadyDlg" />
+      <Publish Dialog="MaintenanceTypeDlg" Control="Back" Event="NewDialog" Value="MaintenanceWelcomeDlg" />
+    </UI>
+
+    <UIRef Id="WixUI_Common" />
+  </Fragment>
 
   <Fragment>
     <ComponentGroup Id="AppFiles" Directory="INSTALLFOLDER">

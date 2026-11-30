@@ -18,9 +18,9 @@ If no path is provided, mbr uses the current directory.
 
 ### Windows
 
-On Windows, start mbr from the Start Menu (after installing the `.msi`) or by
-double-clicking `mbr.exe`: either one asks which folder or markdown file to
-open. With the installer, **Open with → mbr** on a `.md` file opens that note
+On Windows, start mbr from the Start Menu (after installing the `.msi`, whose
+last page can also start it) or by double-clicking `mbr.exe`: each asks which
+folder or markdown file to open. With the installer, **Open with → mbr** on a `.md` file opens that note
 (`mbr.exe -g "<file>"`), and **Open in mbr** on a folder's right-click menu
 opens the folder. See [Installation](../getting-started/index.md#windows).
 
