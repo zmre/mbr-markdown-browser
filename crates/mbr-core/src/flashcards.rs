@@ -47,7 +47,8 @@
 
 use std::ops::Range;
 
-use chrono::NaiveDateTime;
+use jiff::SignedDuration;
+use jiff::civil::DateTime;
 use pulldown_cmark::{Event, Tag, TagEnd};
 use serde::{Deserialize, Serialize};
 
@@ -81,11 +82,10 @@ pub const REVIEW_TIME_WINDOW_HOURS: i64 = 26;
 ///
 /// Strictly `YYYY-MM-DD HH:MM` — ASCII digits, zero-padded, no seconds, no
 /// offset, nothing around it — because the string is written into the note
-/// verbatim and has to read back as an entry. Chrono's own parser would accept
-/// `2026-1-6 9:05` and a leading `+`, so the shape is checked byte by byte
-/// first and chrono only judges the calendar (month 13, February 29th of a
-/// common year, `24:00`, minute 60 — there is no minute-precision spelling of a
-/// leap second).
+/// verbatim and has to read back as an entry. The shape is checked byte by
+/// byte, then jiff judges the calendar (month 13, February 29th of a common
+/// year, `24:00`, minute 60 — there is no minute-precision spelling of a leap
+/// second).
 ///
 /// `now_utc` is the server's clock as a naive UTC time, a parameter so the
 /// window is testable without mocking it.
@@ -95,10 +95,7 @@ pub const REVIEW_TIME_WINDOW_HOURS: i64 = 26;
 /// [`ReviewTimeError::Malformed`] for anything that is not a real date and
 /// time in the entry format; [`ReviewTimeError::OutOfRange`] for one more than
 /// [`REVIEW_TIME_WINDOW_HOURS`] away from `now_utc`.
-pub fn parse_review_time(
-    at: &str,
-    now_utc: NaiveDateTime,
-) -> Result<NaiveDateTime, ReviewTimeError> {
+pub fn parse_review_time(at: &str, now_utc: DateTime) -> Result<DateTime, ReviewTimeError> {
     const SHAPE: &[u8; 16] = b"0000-00-00 00:00";
     let shaped = at.len() == SHAPE.len()
         && at.bytes().zip(SHAPE).all(|(byte, &want)| match want {
@@ -108,10 +105,23 @@ pub fn parse_review_time(
     if !shaped {
         return Err(ReviewTimeError::Malformed);
     }
-    let time = NaiveDateTime::parse_from_str(at, ENTRY_TIME_FORMAT)
-        .map_err(|_| ReviewTimeError::Malformed)?;
-    let window = chrono::TimeDelta::hours(REVIEW_TIME_WINDOW_HOURS);
-    if (time - now_utc).abs() > window {
+    // The shape check above makes every field two or four ASCII digits.
+    let field = |range: std::ops::Range<usize>| {
+        at[range]
+            .bytes()
+            .fold(0u32, |n, d| n * 10 + u32::from(d - b'0'))
+    };
+    let date = crate::dates::ymd(
+        i32::try_from(field(0..4)).map_err(|_| ReviewTimeError::Malformed)?,
+        field(5..7),
+        field(8..10),
+    );
+    let time = date
+        .zip(crate::dates::hm(field(11..13), field(14..16)))
+        .map(|(date, time)| date.to_datetime(time))
+        .ok_or(ReviewTimeError::Malformed)?;
+    let window = SignedDuration::from_hours(REVIEW_TIME_WINDOW_HOURS);
+    if time.duration_since(now_utc).abs() > window {
         return Err(ReviewTimeError::OutOfRange);
     }
     Ok(time)
@@ -143,10 +153,10 @@ impl Rating {
 }
 
 /// The text of one history entry: `2026-10-06 13:45 - Good`.
-pub fn format_entry(reviewed_at: NaiveDateTime, rating: Rating) -> String {
+pub fn format_entry(reviewed_at: DateTime, rating: Rating) -> String {
     format!(
         "{} - {}",
-        reviewed_at.format(ENTRY_TIME_FORMAT),
+        reviewed_at.strftime(ENTRY_TIME_FORMAT),
         rating.label()
     )
 }
@@ -252,12 +262,10 @@ impl ReviewPatch {
 /// # Examples
 ///
 /// ```
-/// use chrono::NaiveDate;
+/// use jiff::civil::date;
 /// use mbr_core::flashcards::{Rating, append_review};
 ///
-/// let reviewed_at = NaiveDate::from_ymd_opt(2026, 10, 6)
-///     .and_then(|d| d.and_hms_opt(13, 45, 0))
-///     .unwrap();
+/// let reviewed_at = date(2026, 10, 6).at(13, 45, 0, 0);
 /// let source = "Capital of France?\n: Paris.\n";
 /// let patch = append_review(source, 1, "Capital of France?", Rating::Good, reviewed_at).unwrap();
 /// assert_eq!(
@@ -272,7 +280,7 @@ pub fn append_review(
     term_line: u32,
     expected: &str,
     rating: Rating,
-    reviewed_at: NaiveDateTime,
+    reviewed_at: DateTime,
 ) -> Result<ReviewPatch, FlashcardPatchError> {
     if has_lone_carriage_return(source) {
         return Err(FlashcardPatchError::LoneCarriageReturn);
@@ -754,13 +762,10 @@ fn insert_lines_after(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::NaiveDate;
     use proptest::prelude::*;
 
-    fn at(h: u32, m: u32) -> NaiveDateTime {
-        NaiveDate::from_ymd_opt(2026, 10, 6)
-            .and_then(|d| d.and_hms_opt(h, m, 0))
-            .expect("valid test time")
+    fn at(h: u32, m: u32) -> DateTime {
+        jiff::civil::date(2026, 10, 6).to_datetime(crate::dates::hm(h, m).expect("valid test time"))
     }
 
     /// Appends a `Good` at 13:45 to the term on `line`, reading `expected`
@@ -795,7 +800,7 @@ mod tests {
     // ---- the reviewer's clock ----------------------------------------------
 
     /// The server's UTC "now" for the window tests.
-    fn utc_now() -> NaiveDateTime {
+    fn utc_now() -> DateTime {
         at(12, 0)
     }
 
@@ -883,7 +888,7 @@ mod tests {
         #[test]
         fn review_time_never_panics_and_round_trips(at in "\\PC{0,24}") {
             if let Ok(time) = parse_review_time(&at, utc_now()) {
-                prop_assert_eq!(time.format(ENTRY_TIME_FORMAT).to_string(), at);
+                prop_assert_eq!(time.strftime(ENTRY_TIME_FORMAT).to_string(), at);
             }
         }
     }

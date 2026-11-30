@@ -27,7 +27,9 @@ use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::path::Path;
 
-use chrono::{Datelike, Days, NaiveDate, TimeZone, Weekday};
+use jiff::ToSpan;
+use jiff::civil::{Date, ISOWeekDate, Weekday};
+use jiff::tz::TimeZone;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::markdown::SimpleMetadata;
@@ -94,7 +96,7 @@ const MAX_YEAR: i32 = 9999;
 /// keys its maps.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Period {
-    Day(NaiveDate),
+    Day(Date),
     Week { iso_year: i32, week: u32 },
     Month { year: i32, month: u32 },
     Quarter { year: i32, quarter: u32 },
@@ -110,9 +112,8 @@ impl Period {
     /// The ISO week `week` of ISO week-year `iso_year`, if that week exists
     /// (`2025-W53` does not: 2025 has 52 ISO weeks).
     pub fn week(iso_year: i32, week: u32) -> Option<Period> {
-        (year_in_range(iso_year)
-            && NaiveDate::from_isoywd_opt(iso_year, week, Weekday::Mon).is_some())
-        .then_some(Period::Week { iso_year, week })
+        (year_in_range(iso_year) && iso_monday(iso_year, week).is_some())
+            .then_some(Period::Week { iso_year, week })
     }
 
     /// Month `month` (1–12) of `year`.
@@ -132,30 +133,33 @@ impl Period {
     }
 
     /// The day `date`, if its year is in range.
-    pub fn day(date: NaiveDate) -> Option<Period> {
-        year_in_range(date.year()).then_some(Period::Day(date))
+    pub fn day(date: Date) -> Option<Period> {
+        year_in_range(i32::from(date.year())).then_some(Period::Day(date))
     }
 
     /// The period of `kind` that contains `date`.
-    pub fn of_date(date: NaiveDate, kind: PeriodKind) -> Period {
+    pub fn of_date(date: Date, kind: PeriodKind) -> Period {
+        let year = i32::from(date.year());
+        // jiff keeps months in 1–12, so the casts cannot wrap.
+        let month = date.month().unsigned_abs();
         match kind {
             PeriodKind::Day => Period::Day(date),
             PeriodKind::Week => {
-                let iso = date.iso_week();
+                let iso = date.iso_week_date();
                 Period::Week {
-                    iso_year: iso.year(),
-                    week: iso.week(),
+                    iso_year: i32::from(iso.year()),
+                    week: u32::from(iso.week().unsigned_abs()),
                 }
             }
             PeriodKind::Month => Period::Month {
-                year: date.year(),
-                month: date.month(),
+                year,
+                month: u32::from(month),
             },
             PeriodKind::Quarter => Period::Quarter {
-                year: date.year(),
-                quarter: date.month0() / 3 + 1,
+                year,
+                quarter: u32::from(month - 1) / 3 + 1,
             },
-            PeriodKind::Year => Period::Year(date.year()),
+            PeriodKind::Year => Period::Year(year),
         }
     }
 
@@ -170,12 +174,11 @@ impl Period {
     }
 
     /// The first day of the period.
-    pub fn start(&self) -> NaiveDate {
+    pub fn start(&self) -> Date {
         match *self {
             Period::Day(date) => date,
             Period::Week { iso_year, week } => {
-                NaiveDate::from_isoywd_opt(iso_year, week, Weekday::Mon)
-                    .unwrap_or_else(|| first_of_month(iso_year, 1))
+                iso_monday(iso_year, week).unwrap_or_else(|| first_of_month(iso_year, 1))
             }
             Period::Month { year, month } => first_of_month(year, month),
             Period::Quarter { year, quarter } => first_of_month(year, quarter.clamp(1, 4) * 3 - 2),
@@ -183,15 +186,19 @@ impl Period {
         }
     }
 
-    /// The last day of the period, inclusive.
-    pub fn end(&self) -> NaiveDate {
+    /// The last day of the period, inclusive. The one period that runs past
+    /// the last date jiff can name, ISO week 52 of 9999 (it ends on
+    /// 10000-01-02), ends at 9999-12-31 instead.
+    pub fn end(&self) -> Date {
         let start = self.start();
         match *self {
             Period::Day(date) => date,
-            Period::Week { .. } => start.checked_add_days(Days::new(6)).unwrap_or(start),
-            Period::Month { .. } => last_day_after_months(start, 1),
-            Period::Quarter { .. } => last_day_after_months(start, 3),
-            Period::Year(_) => last_day_after_months(start, 12),
+            Period::Week { .. } => start.checked_add(6.days()).unwrap_or(Date::MAX),
+            Period::Month { .. } => start.last_of_month(),
+            Period::Quarter { .. } => start
+                .checked_add(2.months())
+                .map_or(start, |last_month| last_month.last_of_month()),
+            Period::Year(_) => start.last_of_year(),
         }
     }
 
@@ -227,8 +234,8 @@ impl Period {
         let anchor = match self {
             Period::Week { .. } if kind > PeriodKind::Week => self
                 .start()
-                .checked_add_days(Days::new(3))
-                .unwrap_or_else(|| self.start()),
+                .checked_add(3.days())
+                .unwrap_or_else(|_| self.start()),
             _ => self.start(),
         };
         Period::of_date(anchor, kind)
@@ -246,7 +253,7 @@ impl Period {
     /// `Q4 2026`, `2026`.
     fn label_long(&self) -> String {
         match *self {
-            Period::Day(date) => date.format("%A, %B %-d, %Y").to_string(),
+            Period::Day(date) => date.strftime("%A, %B %-d, %Y").to_string(),
             Period::Week { iso_year, week } => format!("Week {week}, {iso_year}"),
             _ => self.label_short(None),
         }
@@ -260,11 +267,11 @@ impl Period {
         let reference_year = reference.map(|p| p.label_year());
         let other_year = reference_year.is_some_and(|y| y != self.label_year());
         match *self {
-            Period::Day(date) if other_year => date.format("%a, %b %-d, %Y").to_string(),
-            Period::Day(date) => date.format("%a, %b %-d").to_string(),
+            Period::Day(date) if other_year => date.strftime("%a, %b %-d, %Y").to_string(),
+            Period::Day(date) => date.strftime("%a, %b %-d").to_string(),
             Period::Week { iso_year, week } if other_year => format!("Week {week}, {iso_year}"),
             Period::Week { week, .. } => format!("Week {week}"),
-            Period::Month { .. } => self.start().format("%B %Y").to_string(),
+            Period::Month { .. } => self.start().strftime("%B %Y").to_string(),
             Period::Quarter { year, quarter } => format!("Q{quarter} {year}"),
             Period::Year(year) => year.to_string(),
         }
@@ -274,7 +281,7 @@ impl Period {
     fn label_year(&self) -> i32 {
         match *self {
             Period::Week { iso_year, .. } => iso_year,
-            _ => self.start().year(),
+            _ => i32::from(self.start().year()),
         }
     }
 }
@@ -312,18 +319,26 @@ impl<'de> Deserialize<'de> for Period {
     }
 }
 
-/// The 1st of `month` in `year`, clamped into chrono's range for a hand-built
+/// The 1st of `month` in `year`, clamped into jiff's range for a hand-built
 /// out-of-range value (never reached by a checked constructor).
-fn first_of_month(year: i32, month: u32) -> NaiveDate {
-    NaiveDate::from_ymd_opt(year, month.clamp(1, 12), 1).unwrap_or(NaiveDate::MIN)
+fn first_of_month(year: i32, month: u32) -> Date {
+    crate::dates::ymd(year, month.clamp(1, 12), 1).unwrap_or(if year > 0 {
+        Date::MAX.first_of_month()
+    } else {
+        Date::MIN
+    })
 }
 
-/// The day before `start` + `months` months.
-fn last_day_after_months(start: NaiveDate, months: u32) -> NaiveDate {
-    start
-        .checked_add_months(chrono::Months::new(months))
-        .and_then(|next| next.pred_opt())
-        .unwrap_or(start)
+/// The Monday of ISO week `week` of ISO week-year `iso_year`, if that week
+/// exists.
+fn iso_monday(iso_year: i32, week: u32) -> Option<Date> {
+    ISOWeekDate::new(
+        i16::try_from(iso_year).ok()?,
+        i8::try_from(week).ok()?,
+        Weekday::Monday,
+    )
+    .ok()
+    .map(|iso| iso.date())
 }
 
 // ==================== Byte-level parsing ====================
@@ -356,8 +371,8 @@ fn parse_compact_day(b: &[u8]) -> Option<Period> {
     date_from(year_of(b)?, digits(&b[4..6])?, digits(&b[6..8])?).map(Period::Day)
 }
 
-fn date_from(year: i32, month: u32, day: u32) -> Option<NaiveDate> {
-    NaiveDate::from_ymd_opt(year, month, day)
+fn date_from(year: i32, month: u32, day: u32) -> Option<Date> {
+    crate::dates::ymd(year, month, day)
 }
 
 /// `YYYY-Www` (the caller has checked `-` and the `W`'s case).
@@ -434,7 +449,7 @@ fn is_prefix_separator(b: u8) -> bool {
 /// of `-`, `_`, space, `.` or `T` and then at least one more character. A
 /// Zettelkasten timestamp (`202610311230 Title`) is not a date: its 9th byte
 /// is a digit.
-fn date_prefix_of_stem(stem: &str) -> Option<NaiveDate> {
+fn date_prefix_of_stem(stem: &str) -> Option<Date> {
     let b = stem.as_bytes();
     let dashed = |sep: u8| {
         (b.len() > 11 && is_prefix_separator(b[10]))
@@ -468,7 +483,7 @@ fn date_prefix_of_stem(stem: &str) -> Option<NaiveDate> {
 ///
 /// Partial dates (`2026-10`), bare-year numbers and anything else are `None`,
 /// so resolution falls through to the next source.
-fn date_from_frontmatter_value(v: &serde_json::Value) -> Option<NaiveDate> {
+fn date_from_frontmatter_value(v: &serde_json::Value) -> Option<Date> {
     let s = v.as_str()?.trim();
     let b = s.as_bytes();
     if b.len() < 10 {
@@ -554,8 +569,8 @@ pub enum DateSource {
 /// *is* the weekly note for that week.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NoteCalendar {
-    /// Serialized as `YYYY-MM-DD` (chrono's `NaiveDate` serde form).
-    pub date: NaiveDate,
+    /// Serialized as `YYYY-MM-DD` (jiff's `civil::Date` serde form).
+    pub date: Date,
     pub source: DateSource,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub period: Option<Period>,
@@ -564,16 +579,15 @@ pub struct NoteCalendar {
 /// A note's date for search and grouping (D1): the resolved calendar date,
 /// else the local date of `created` (birthtime, else mtime; unix seconds) in
 /// `tz`. The browser computes the same in `note-date.ts`, in the reader's own
-/// time zone. `None` only for a timestamp chrono cannot represent.
-pub fn note_date<Tz: TimeZone>(
+/// time zone. `None` only for a timestamp jiff cannot represent.
+pub fn note_date(
     calendar: Option<&NoteCalendar>,
     created_secs: u64,
-    tz: &Tz,
-) -> Option<NaiveDate> {
+    tz: &TimeZone,
+) -> Option<Date> {
     calendar.map(|c| c.date).or_else(|| {
         let secs = i64::try_from(created_secs).ok()?;
-        let utc = chrono::DateTime::from_timestamp(secs, 0)?;
-        Some(utc.with_timezone(tz).date_naive())
+        crate::dates::date_of_unix_secs(secs, tz)
     })
 }
 
@@ -750,7 +764,7 @@ impl CalendarRules {
     }
 }
 
-fn filename_date(date: NaiveDate) -> NoteCalendar {
+fn filename_date(date: Date) -> NoteCalendar {
     NoteCalendar {
         date,
         source: DateSource::Filename,
@@ -965,8 +979,17 @@ mod tests {
     use serde_json::json;
     use std::path::PathBuf;
 
-    fn ymd(y: i32, m: u32, d: u32) -> NaiveDate {
-        NaiveDate::from_ymd_opt(y, m, d).unwrap()
+    fn ymd(y: i32, m: u32, d: u32) -> Date {
+        crate::dates::ymd(y, m, d).unwrap()
+    }
+
+    /// Day `ordinal` (1-based) of `year`, else January 1st.
+    fn yo(year: i32, ordinal: u32) -> Date {
+        let jan1 = ymd(year, 1, 1);
+        i16::try_from(ordinal)
+            .ok()
+            .and_then(|o| jan1.with().day_of_year(o).build().ok())
+            .unwrap_or(jan1)
     }
 
     // ---- Stem grammar ----
@@ -1264,10 +1287,10 @@ mod tests {
     fn note_date_falls_back_to_the_local_date_of_created() {
         // 2026-11-01T02:30:00Z: still Oct 31 in New York (UTC-4 that night).
         let created = 1_793_500_200;
-        let ny = chrono::FixedOffset::west_opt(4 * 3600).unwrap();
+        let ny = TimeZone::fixed(jiff::tz::Offset::constant(-4));
         assert_eq!(note_date(None, created, &ny), Some(ymd(2026, 10, 31)));
         assert_eq!(
-            note_date(None, created, &chrono::Utc),
+            note_date(None, created, &TimeZone::UTC),
             Some(ymd(2026, 11, 1))
         );
         let cal = NoteCalendar {
@@ -1546,16 +1569,25 @@ mod tests {
         );
     }
 
+    #[test]
+    fn periods_at_the_end_of_the_range_end_on_its_last_day() {
+        let last = ymd(9999, 12, 31);
+        assert_eq!(Period::year(9999).unwrap().end(), last);
+        assert_eq!(Period::quarter(9999, 4).unwrap().end(), last);
+        assert_eq!(Period::month(9999, 12).unwrap().end(), last);
+        // ISO week 52 of 9999 runs to 10000-01-02, which no date can name.
+        let w52 = Period::week(9999, 52).unwrap();
+        assert_eq!(w52.start(), ymd(9999, 12, 27));
+        assert_eq!(w52.end(), last);
+        assert_eq!(Period::of_date(last, PeriodKind::Week), w52);
+        assert_eq!(Period::year(1000).unwrap().start(), ymd(1000, 1, 1));
+    }
+
     // ---- Properties ----
 
     fn any_period() -> impl Strategy<Value = Period> {
         prop_oneof![
-            (1000i32..=9999, 0u32..366).prop_map(|(y, d)| {
-                Period::Day(
-                    NaiveDate::from_yo_opt(y, d + 1)
-                        .unwrap_or_else(|| NaiveDate::from_yo_opt(y, 1).unwrap()),
-                )
-            }),
+            (1000i32..=9999, 0u32..366).prop_map(|(y, d)| { Period::Day(yo(y, d + 1)) }),
             (1000i32..=9999, 1u32..=53).prop_map(|(y, w)| Period::week(y, w).unwrap_or(
                 Period::Week {
                     iso_year: y,
@@ -1589,7 +1621,7 @@ mod tests {
 
         #[test]
         fn containing_contains_the_day(y in 1000i32..=9999, d in 1u32..=366, kind in any_kind()) {
-            let day = NaiveDate::from_yo_opt(y, d).unwrap_or_else(|| NaiveDate::from_yo_opt(y, 1).unwrap());
+            let day = yo(y, d);
             let container = Period::Day(day).containing(kind);
             prop_assert!(container.start() <= day && day <= container.end(), "{} in {}", day, container.key());
         }

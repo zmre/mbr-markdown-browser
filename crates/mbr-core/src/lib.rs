@@ -51,6 +51,7 @@ pub mod constants;
 pub mod contact;
 pub mod csp;
 pub mod date_expr;
+pub mod dates;
 pub mod edit_auth;
 #[cfg(test)]
 mod editor_math_parity;

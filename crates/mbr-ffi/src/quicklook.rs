@@ -600,7 +600,7 @@ impl QuickLookTarget {
             None => {
                 // The scan's own birthtime (else mtime) reading.
                 let (_, created, _) = repo::file_details_from_path(&self.path).ok()?;
-                calendar::note_date(None, created, &chrono::Local)?
+                calendar::note_date(None, created, &jiff::tz::TimeZone::system())?
             }
         };
         Some(DayCalendar {
@@ -813,7 +813,7 @@ impl QuickLookTarget {
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 struct DayCalendar {
     /// `YYYY-MM-DD`.
-    date: chrono::NaiveDate,
+    date: jiff::civil::Date,
     week_start: calendar::WeekStart,
     week_numbers: Option<bool>,
     agenda_chips: bool,
@@ -3842,8 +3842,9 @@ mod tests {
         let (_dir, path) = calendar_repo("standup.md", OWNER_DAY, None);
         let payload = calendar_payload(&preview_of(&path)).expect("a payload");
         let (_, created, _) = repo::file_details_from_path(&path).expect("a file time");
-        let expected = calendar::note_date(None, created, &chrono::Local).expect("a date");
-        assert_eq!(payload["date"], expected.format("%Y-%m-%d").to_string());
+        let expected =
+            calendar::note_date(None, created, &jiff::tz::TimeZone::system()).expect("a date");
+        assert_eq!(payload["date"], expected.to_string());
     }
 
     #[test]
@@ -3891,7 +3892,7 @@ mod tests {
     #[test]
     fn test_day_calendar_payload_cannot_close_its_script() {
         let day = DayCalendar {
-            date: chrono::NaiveDate::from_ymd_opt(2026, 11, 3).unwrap(),
+            date: jiff::civil::date(2026, 11, 3),
             week_start: calendar::WeekStart::Locale,
             week_numbers: None,
             agenda_chips: true,

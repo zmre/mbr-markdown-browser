@@ -56,7 +56,7 @@ const INLINE_DATE = new RegExp(
 const SOURCE_DATETIME =
   /^(\d{4})-(\d{2})-(\d{2})(?:[ \t]+(\d{1,2}):(\d{2})(?:[ \t]*([AaPp][Mm]))?)?$/
 
-/** Month abbreviations as chrono's `%b` writes them. */
+/** Month abbreviations as the server's `%b` (jiff's strftime) writes them. */
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
 
 /** The rendered `<time>` chip for a completion stamp. */

@@ -273,7 +273,9 @@ fn a_flashcard_review_is_written_through_the_coordinator() {
     )
     .unwrap();
     let (app, coordinator) = open_coordinated(dir.path());
-    let at = chrono::Local::now().format("%Y-%m-%d %H:%M").to_string();
+    let at = mbr_core::dates::local_now()
+        .strftime("%Y-%m-%d %H:%M")
+        .to_string();
     let body = serde_json::json!({
         "path": "deck.md",
         "line": 5,

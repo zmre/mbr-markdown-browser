@@ -10232,7 +10232,7 @@ async fn test_task_toggle_stamps_an_emoji_line_in_its_own_notation() {
         .unwrap_or_else(|| panic!("no emoji stamp in {text}"));
     assert_eq!(head, "- [x] file taxes ⏫ 📅 2026-10-31");
     assert!(
-        chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d").is_ok(),
+        mbr::dates::parse_ymd(date).is_some(),
         "stamp is a bare date: {text}"
     );
     assert!(!text.contains("@done"), "{text}");
@@ -10854,8 +10854,8 @@ fn review_body(line: u32, expected: &str, rating: &str) -> serde_json::Value {
 /// The wall-clock time, as the deck sends it, of a reviewer `offset_hours`
 /// east of UTC.
 fn reviewer_clock(offset_hours: i64) -> String {
-    (chrono::Utc::now() + chrono::Duration::hours(offset_hours))
-        .format("%Y-%m-%d %H:%M")
+    (jiff::Timestamp::now() + jiff::SignedDuration::from_hours(offset_hours))
+        .strftime("%Y-%m-%d %H:%M")
         .to_string()
 }
 
