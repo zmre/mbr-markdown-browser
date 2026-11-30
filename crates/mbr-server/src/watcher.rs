@@ -887,6 +887,7 @@ mod tests {
     }
 
     /// Creates `path` and returns it canonical, as a scan would key it.
+    #[cfg(unix)]
     fn canonical_dir(path: PathBuf) -> PathBuf {
         fs::create_dir_all(&path).unwrap();
         path.canonicalize().unwrap()
