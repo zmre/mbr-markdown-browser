@@ -552,7 +552,7 @@ mod tests {
         )
         .await
         .unwrap();
-        assert_eq!(html, "<h1>A</h1>5");
+        assert_eq!(html, "<h1>A</h1>5.0");
     }
 
     #[tokio::test]
@@ -748,7 +748,10 @@ mod tests {
         let template = Path::new("invoices/tpl/invoice.html");
         for (draft, expected) in [
             // Syntax error: Tera names the place.
-            ("{% if title %}unclosed", " --> 1:"),
+            (
+                "{% if title %}unclosed",
+                "--> /invoices/tpl/invoice.html:1:",
+            ),
             // Render error: an unknown variable.
             ("{{ nope.nope }}", "nope"),
             // An include of a partial that is not there.
@@ -801,7 +804,7 @@ mod tests {
         for (draft, expected) in [
             (
                 r#"{{ get_env(name="HOME", default="") }}"#,
-                "get_env is disabled",
+                "Unknown function `get_env`",
             ),
             (
                 "{% for i in range(end=100000000) %}{{ i }}{% endfor %}",

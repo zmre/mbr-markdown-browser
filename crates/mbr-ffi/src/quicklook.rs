@@ -1473,7 +1473,7 @@ fn render_quicklook_template(
 
     // Add frontmatter fields
     for (k, v) in &frontmatter {
-        context.insert(k, v);
+        context.insert(k.clone(), v);
     }
 
     let card_html = if card.contains_key("contact") {
@@ -1481,7 +1481,7 @@ fn render_quicklook_template(
             .map_err(template_error)?;
         let mut card_context = context.clone();
         for (k, v) in &card {
-            card_context.insert(k, v);
+            card_context.insert(k.clone(), v);
         }
         tera.render("_contact_card.html", &card_context)
             .map_err(template_error)?
@@ -3370,7 +3370,7 @@ mod tests {
         let card = &html[html.find("<header class=\"mbr-contact-card\"").unwrap()..];
         let card = &card[..card.find("</header>").unwrap()];
         assert!(
-            !card.contains(r#"<a href="/"#) && !card.contains("&#x2F;people"),
+            !card.contains(r#"<a href="/"#) && !card.contains("/people"),
             "{card}"
         );
 
@@ -4011,7 +4011,7 @@ mod tests {
         let document = render_preview(note, None).unwrap();
         let html = &document.html;
 
-        assert!(html.contains("<p>Design 21</p>"), "{html}");
+        assert!(html.contains("<p>Design 21.0</p>"), "{html}");
         assert!(html.contains("Thanks."), "{html}");
         // The logo, through `url()` and the asset boundary.
         let logo = src_of(html, "logo");

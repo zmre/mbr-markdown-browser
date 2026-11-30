@@ -754,10 +754,9 @@ async fn test_build_404_html_contains_error_structure() {
     );
 }
 
-/// Reads a built page with Tera's `&#x2F;` attribute escaping undone, as a
-/// browser reads it.
+/// Reads a built page.
 fn read_page(path: &std::path::Path) -> String {
-    fs::read_to_string(path).unwrap().replace("&#x2F;", "/")
+    fs::read_to_string(path).unwrap()
 }
 
 /// Builds `repo` with `base_url` set (`None` keeps the default).
@@ -2241,9 +2240,7 @@ async fn test_build_person_infobox_and_aliases() {
     // The root-relative portrait is relativized for the static page's depth,
     // like every other link on it (`/` is entity-escaped by Tera).
     assert!(
-        mary_html.contains(
-            r#"<img class="mbr-contact-card-avatar" src="..&#x2F;..&#x2F;people&#x2F;mary.jpg""#
-        ),
+        mary_html.contains(r#"<img class="mbr-contact-card-avatar" src="../../people/mary.jpg""#),
         "Mary's page should render the portrait img element: {mary_html}"
     );
     assert!(
@@ -2343,11 +2340,11 @@ async fn test_build_contact_card_relative_image_and_company_link() {
     let output = build_site(&repo).await;
     let html = fs::read_to_string(output.join("people").join("jane").join("index.html")).unwrap();
     assert!(
-        html.contains(r#"src="..&#x2F;images&#x2F;jane.jpg""#),
+        html.contains(r#"src="../images/jane.jpg""#),
         "portrait must resolve from /people/jane/: {html}"
     );
     assert!(
-        html.contains(r#"<a href="..&#x2F;..&#x2F;orgs&#x2F;acme&#x2F;">Acme Corp</a>"#),
+        html.contains(r#"<a href="../../orgs/acme/">Acme Corp</a>"#),
         "company link: {html}"
     );
 
@@ -2391,12 +2388,12 @@ async fn test_build_contact_card_relationships_section() {
     assert!(
         html.contains(concat!(
             r#"<span class="mbr-contact-card-label">Child</span>"#,
-            r#"<span class="mbr-contact-card-relation"><a href="..&#x2F;..&#x2F;family&#x2F;george&#x2F;">George</a></span>"#,
+            r#"<span class="mbr-contact-card-relation"><a href="../../family/george/">George</a></span>"#,
         )),
         "{html}"
     );
     assert!(
-        html.contains(r#"<a href="..&#x2F;..&#x2F;people&#x2F;john&#x2F;">John Doe</a>"#),
+        html.contains(r#"<a href="../../people/john/">John Doe</a>"#),
         "{html}"
     );
     // `../../family/george/` from `/people/jane/` is the built page.
@@ -2428,7 +2425,7 @@ async fn test_build_company_link_when_org_declares_employee_and_type_has_whitesp
     let output = build_site(&repo).await;
     let html = fs::read_to_string(output.join("people").join("jane").join("index.html")).unwrap();
     assert!(
-        html.contains(r#"<a href="..&#x2F;..&#x2F;people&#x2F;acme&#x2F;">acme</a>"#),
+        html.contains(r#"<a href="../../people/acme/">acme</a>"#),
         "company link: {html}"
     );
     assert!(
@@ -3954,9 +3951,7 @@ async fn test_build_periodic_note_has_relative_calendar_nav() {
 
     let output = build_site(&repo).await;
 
-    let html = fs::read_to_string(output.join("daily/2026-10-31/index.html"))
-        .unwrap()
-        .replace("&#x2F;", "/");
+    let html = fs::read_to_string(output.join("daily/2026-10-31/index.html")).unwrap();
     assert!(html.contains(r#"class="mbr-calendar-nav""#), "{html}");
     assert!(
         html.contains(r#"rel="prev" href="../../daily/2026-10-30/""#),
@@ -4085,7 +4080,7 @@ async fn test_build_renders_a_page_template_with_urls_relative_to_depth() {
     let repo = page_template_repo();
     let output = build_site(&repo).await;
     let html = fs::read_to_string(output.join("clients/acme/2026-001/index.html")).unwrap();
-    assert!(html.contains("<p class=\"row\">Design 301</p>"), "{html}");
+    assert!(html.contains("<p class=\"row\">Design 301.0</p>"), "{html}");
     assert!(html.contains("Thanks."), "{html}");
     // `url()` and the idiom agree, relative to the page three levels down.
     assert!(
@@ -4096,13 +4091,8 @@ async fn test_build_renders_a_page_template_with_urls_relative_to_depth() {
         html.contains("<img id=\"b\" src=\"../../../images/logo.png\">"),
         "{html}"
     );
-    // mbr's head, with the static build's relative asset base (as a browser
-    // reads it: Tera writes `/` as `&#x2F;` there).
-    assert!(
-        html.replace("&#x2F;", "/")
-            .contains("../../../.mbr/pico.min.css"),
-        "{html}"
-    );
+    // mbr's head, with the static build's relative asset base.
+    assert!(html.contains("../../../.mbr/pico.min.css"), "{html}");
     assert!(output.join("images/logo.png").exists());
 }
 

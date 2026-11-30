@@ -31,7 +31,9 @@
         </header>
 
         {% if error_message %}
-        <p>{{ error_message }}</p>
+        {# A template error is Tera's multi-line report (the message, then the
+           template excerpt with a caret under the place): keep its layout. #}
+        {% if "\n" in error_message %}<pre class="error-message">{{ error_message }}</pre>{% else %}<p>{{ error_message }}</p>{% endif %}
         {% endif %}
 
         {% if requested_url %}

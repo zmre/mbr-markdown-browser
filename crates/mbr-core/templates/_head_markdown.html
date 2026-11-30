@@ -17,7 +17,7 @@
         {% else %}
     <meta name="keywords" content="{{keywords | join(sep=', ')}}" data-pagefind-filter="tag[content]" />
         {% endif %}
-    {% elif taxonomy.tags %}
+    {% elif taxonomy?.tags %}
         {% if taxonomy.tags is string %}
     <meta name="keywords" content="{{taxonomy.tags}}" data-pagefind-filter="tag[content]" />
         {% else %}
@@ -51,8 +51,8 @@
       "extendedMeta": {
         "wordCount": {{ word_count | default(value=0) }},
         "readingTimeMinutes": {{ reading_time_minutes | default(value=0) }},
-        "fleschReadingEase": {{ flesch_reading_ease | default(value="null") }},
-        "fleschKincaidGrade": {{ flesch_kincaid_grade | default(value="null") }},
+        "fleschReadingEase": {% if flesch_reading_ease is number %}{{ flesch_reading_ease }}{% else %}null{% endif %},
+        "fleschKincaidGrade": {% if flesch_kincaid_grade is number %}{{ flesch_kincaid_grade }}{% else %}null{% endif %},
         "filePath": {{ file_path_json | default(value='""') | safe }},
         "fileLocation": {{ file_location_json | default(value="null") | safe }},
         {% if prev_page %}"prevPage": {{ prev_page_json | default(value="null") | safe }},{% endif %}

@@ -8067,7 +8067,10 @@ impl Server {
         let note = pathdiff::diff_paths(md_path, &config.base_dir)
             .map(|relative| mbr_core::url_path::path_to_url(&relative))
             .unwrap_or_else(|| md_path.display().to_string());
-        tracing::warn!("Page template of {note}: {error}");
+        tracing::warn!(
+            "Page template of {note}: {}",
+            mbr_core::templates::error_summary(&error.to_string())
+        );
         let current_url = mbr_core::repo::build_markdown_url_path(
             md_path,
             config
