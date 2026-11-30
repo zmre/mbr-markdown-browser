@@ -787,6 +787,11 @@ mod tests {
     /// An atomic save — write a hidden temp file, rename it over the note, as
     /// mbr's own editor and vim do — must report the note itself, and nothing
     /// for the hidden temp name.
+    ///
+    /// Windows reports a rename over an existing file as `Remove(note.md)`
+    /// followed by the rename's `To` side, which maps to `Modified`. The
+    /// server applies events in order and re-stats on `Modified`, so what
+    /// matters is the note's *last* event: it must not leave it deleted.
     #[tokio::test]
     async fn test_watcher_reports_an_atomic_save_at_the_note() {
         let temp_dir = TempDir::new().unwrap();
@@ -799,18 +804,32 @@ mod tests {
         fs::write(&temp, "# New").unwrap();
         fs::rename(&temp, base_path.join("note.md")).unwrap();
 
-        let seen = collect_until_reported(&mut rx, &["note.md"]).await;
-        let note: Vec<_> = seen
+        let is_note = |e: &FileChangeEvent| e.relative_path == "note.md";
+        let mut seen = collect_until_reported(&mut rx, &["note.md"]).await;
+        // A leading `Deleted` (Windows) is followed by the rename's `To`
+        // event; wait for it rather than judging the save half-way.
+        while seen
             .iter()
-            .filter(|e| e.relative_path == "note.md")
-            .collect();
-        assert!(!note.is_empty(), "no event for note.md: {seen:?}");
+            .rev()
+            .find(|e| is_note(e))
+            .is_some_and(|e| e.event == ChangeEventType::Deleted)
+        {
+            match recv_matching(&mut rx, is_note).await {
+                Ok(event) => seen.push(event),
+                Err(more) => {
+                    seen.extend(more);
+                    break;
+                }
+            }
+        }
+        let last = seen.iter().rev().find(|e| is_note(e));
+        assert!(last.is_some(), "no event for note.md: {seen:?}");
         assert!(
-            note.iter().all(|e| matches!(
+            last.is_some_and(|e| matches!(
                 e.event,
                 ChangeEventType::Modified | ChangeEventType::Created
             )),
-            "an atomic save reported the note as deleted: {seen:?}"
+            "an atomic save left the note deleted: {seen:?}"
         );
         assert!(
             !seen.iter().any(|e| e.relative_path.contains("mbr-tmp")),
