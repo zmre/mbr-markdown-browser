@@ -122,7 +122,10 @@ It reads:
 | A unix timestamp (seconds, integer or decimal) | `1796047500` | UTC |
 
 With `timezone="<IANA name>"` the time is converted to that zone; an input
-without an offset is taken as UTC first, as Tera 1 did. Anything else — text
+without an offset is taken as UTC first, as Tera 1 did. Zone names come from the system's time zone database
+(`/usr/share/zoneinfo` on macOS and Linux, a bundled copy on Windows); where
+there is none, `timezone=` is an error and a `[Zone]` suffix falls back to the
+offset written before it. Anything else — text
 that is not a date, a boolean, a list — is an error naming the value.
 
 `format` is a strftime string, interpreted by
