@@ -168,9 +168,14 @@ fn check_value(name: &str, value: &str) -> Result<(), HostHeadError> {
     if let Some(reason) = value.chars().find_map(forbidden_reason) {
         return refuse(reason);
     }
+    // Refused even inside quotes, where CSS would read it as text: a value
+    // never needs one, and "no `/*` in an accepted theme" is then a plain
+    // property of the output rather than one that depends on the tokenizer.
+    if value.contains("/*") || value.contains("*/") {
+        return refuse("CSS comments are not allowed");
+    }
     let mut quote: Option<char> = None;
     let mut depth: usize = 0;
-    let mut previous = '\0';
     for c in value.chars() {
         match quote {
             Some(open) if c == open => quote = None,
@@ -180,12 +185,9 @@ fn check_value(name: &str, value: &str) -> Result<(), HostHeadError> {
                 '(' => depth += 1,
                 ')' if depth == 0 => return refuse("a `)` closes nothing"),
                 ')' => depth -= 1,
-                '*' if previous == '/' => return refuse("CSS comments are not allowed"),
-                '/' if previous == '*' => return refuse("CSS comments are not allowed"),
                 _ => {}
             },
         }
-        previous = c;
     }
     if quote.is_some() {
         return refuse("a quoted string is not closed");
@@ -363,6 +365,8 @@ mod tests {
             "a)",
             "red /* swallow",
             "*/",
+            "\"/*\"",
+            "'a */ b'",
             "\\3c /style",
             "red\nblue",
             "\"</style>\"",

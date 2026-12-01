@@ -311,7 +311,11 @@ jobs:
           if-no-files-found: error
 
   # Windows release build. Nix is unavailable on Windows, so this uses the
-  # rustup toolchain pinned by rust-toolchain.toml and packages a plain .zip.
+  # rustup toolchain pinned by rust-toolchain.toml. It packages an installer
+  # (.msi, WiX v6 via scripts/build-msi.ps1: Welcome/Ready/Finish pages with
+  # "Launch mbr", Program Files, Start Menu, "Open with" for .md, Add/Remove
+  # Programs) and the same exe as a portable .zip.
+  # Neither is code-signed, so SmartScreen warns on first run.
   # `media-metadata` is off — see the note on the Windows job in ci.yml.
   # `build-components` is listed explicitly even though this job does not use its
   # output directly in a `nix build`: cargo here is rustup's, and the components
@@ -391,11 +395,23 @@ jobs:
           Compress-Archive -Path staging/* -DestinationPath mbr-windows-${{ matrix.arch }}.zip -Force
           Get-ChildItem mbr-windows-${{ matrix.arch }}.zip
 
+      # WiX v6 is a .NET tool; the script installs its pinned version.
+      - name: Install .NET
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: "8.0.x"
+
+      - name: Package msi
+        shell: pwsh
+        run: ./scripts/build-msi.ps1 -Arch ${{ matrix.arch }} -Version $env:VERSION
+
       - name: Upload artifacts
         uses: actions/upload-artifact@v7
         with:
           name: release-windows-${{ matrix.arch }}
-          path: mbr-windows-${{ matrix.arch }}.zip
+          path: |
+            mbr-windows-${{ matrix.arch }}.zip
+            mbr-windows-${{ matrix.arch }}.msi
           if-no-files-found: error
 
   # Wrap the arm64 macOS app bundle in a drag-to-/Applications DMG. This ran on
@@ -596,14 +612,14 @@ jobs:
           mkdir -p release
 
           # Copy all artifacts
-          find artifacts \( -name '*.tar.gz' -o -name '*.zip' -o -name '*.dmg' \) \
+          find artifacts \( -name '*.tar.gz' -o -name '*.zip' -o -name '*.dmg' -o -name '*.msi' \) \
             -exec cp {} release/ \;
 
           # Generate combined checksums. nullglob keeps an absent artifact type
           # from leaving an unexpanded glob on the sha256sum command line.
           cd release
           shopt -s nullglob
-          sha256sum -- *.tar.gz *.zip *.dmg > SHA256SUMS
+          sha256sum -- *.tar.gz *.zip *.dmg *.msi > SHA256SUMS
 
           echo "Release files:"
           ls -la
@@ -677,8 +693,10 @@ jobs:
           | macOS (CLI) | ARM64 (Apple Silicon) | `mbr-cli-macos-arm64.tar.gz` |
           | Linux | x86_64 | `mbr-linux-x86_64.tar.gz` |
           | Linux | ARM64 (aarch64) | `mbr-linux-arm64.tar.gz` |
-          | Windows | x86_64 | `mbr-windows-x86_64.zip` |
-          | Windows | ARM64 | `mbr-windows-aarch64.zip` |
+          | Windows (installer) | x86_64 | `mbr-windows-x86_64.msi` |
+          | Windows (installer) | ARM64 | `mbr-windows-aarch64.msi` |
+          | Windows (portable) | x86_64 | `mbr-windows-x86_64.zip` |
+          | Windows (portable) | ARM64 | `mbr-windows-aarch64.zip` |
 
           > **Intel Macs are no longer supported.** Starting with this release there
           > are no x86_64 macOS builds — the DMG and tarballs are Apple Silicon only.
@@ -723,12 +741,30 @@ jobs:
           sudo mv mbr /usr/local/bin/
           ```
 
-          **Windows:**
-          Unzip `mbr-windows-x86_64.zip` (or `mbr-windows-aarch64.zip` on ARM64)
-          and run `mbr.exe`. No Visual C++ Redistributable is needed — the C
-          runtime is linked statically. Requires the Microsoft
-          Edge WebView2 runtime for GUI mode (preinstalled on Windows 11 and current
-          Windows 10). Windows builds do not include video metadata/transcoding or
+          **Windows (installer):** download `mbr-windows-x86_64.msi` (or
+          `mbr-windows-aarch64.msi` on ARM64) and open it: **Next**,
+          **Install**, then **Finish** (with **Launch mbr** checked, mbr
+          starts). It installs mbr into Program Files with a Start Menu entry, adds mbr to **Open with** for
+          `.md` files, and adds **Open in mbr** to folders' right-click menu
+          (under **Show more options** on Windows 11). Starting mbr from the
+          Start Menu asks which folder or file to open.
+
+          The installer is **not code-signed**, so Windows SmartScreen warns
+          when you open it ("Windows protected your PC"): click **More info**,
+          then **Run anyway**. Uninstall from **Settings → Apps → Installed
+          apps**. Installing a newer release replaces the old one.
+
+          **Windows (portable):** unzip `mbr-windows-x86_64.zip` (or
+          `mbr-windows-aarch64.zip`) and double-click `mbr.exe`; nothing is
+          installed. Unsigned too, so SmartScreen may warn the same way.
+
+          Both need no Visual C++ Redistributable (the C runtime is linked
+          statically) and use the Microsoft Edge WebView2 runtime, preinstalled
+          on Windows 11 and current Windows 10. `mbr.exe` is a windowed program:
+          run from a terminal it still prints its output there, but the prompt
+          returns before it does — use `start /wait mbr …` (cmd) or
+          `Start-Process -Wait mbr …` (PowerShell) to wait for it and read its
+          exit code. Windows builds do not include video metadata/transcoding or
           PDF cover extraction.
 
           ### Verification

@@ -66,7 +66,9 @@
 //! [`ExportSession::handle`] until it returns `Some`. The export view
 //! navigates only within the exported URL's origin;
 //! [`ExportSession::start_with_navigation`] takes a [`NavigationAllowlist`]
-//! of further origins (none by default). The host's tao and wry
+//! of further origins (none by default), and
+//! [`ExportSession::start_with_view_options`] an [`ExportViewOptions`] that
+//! also names the WebView2 data folder (Windows). The host's tao and wry
 //! must be the versions this crate links (see the root `Cargo.toml`). See
 //! docs/features/pdf-export.md, "Exporting PDFs from a host application".
 
@@ -79,7 +81,9 @@ use std::time::Duration;
 use tao::dpi::LogicalSize;
 use tao::event_loop::EventLoopWindowTarget;
 use tao::window::{Window, WindowBuilder};
-use wry::{NewWindowResponse, WebView, WebViewBuilder};
+use wry::{NewWindowResponse, WebView};
+
+use crate::webview_data::WebViewStorage;
 
 use crate::errors::PdfError;
 pub use crate::pdf_config::ReadySignal;
@@ -827,6 +831,31 @@ impl ExportSession {
         sink: ExportSink,
         navigation: NavigationAllowlist,
     ) -> Result<Self, PdfError> {
+        Self::start_with_view_options(
+            target,
+            url,
+            options,
+            output,
+            sink,
+            ExportViewOptions::new().with_navigation(navigation),
+        )
+    }
+
+    /// [`ExportSession::start`], with the host's choices for the export
+    /// webview itself: further origins it may navigate to, and (Windows) the
+    /// WebView2 data folder it uses. See [`ExportViewOptions`].
+    pub fn start_with_view_options<T: 'static>(
+        target: &EventLoopWindowTarget<T>,
+        url: &str,
+        options: PdfOptions,
+        output: PendingOutput,
+        sink: ExportSink,
+        view: ExportViewOptions,
+    ) -> Result<Self, PdfError> {
+        let ExportViewOptions {
+            navigation,
+            webview_data_dir,
+        } = view;
         // Parsed before any window exists, so a bad URL leaves nothing behind.
         let origins = ExportOrigins::new(url, navigation)?;
         let id = JobId::next();
@@ -842,7 +871,13 @@ impl ExportSession {
 
         let ipc_sink = Arc::clone(&sink);
         let navigation_origins = origins.clone();
-        let builder = WebViewBuilder::new()
+        // Same data folder and environment options as the GUI's window, which
+        // WebView2 requires of two views sharing one (see `webview_data`),
+        // unless the host named a folder of its own.
+        let mut storage = WebViewStorage::with_data_dir(webview_data_dir.as_deref());
+        let data_dir = storage.data_dir();
+        let builder = storage
+            .builder()
             .with_url(url)
             .with_initialization_script_for_main_only(options.init_script(), true)
             .with_ipc_handler(move |request| {
@@ -872,7 +907,8 @@ impl ExportSession {
                 tracing::warn!("The export page tried to download {url}; refused");
                 false
             });
-        let webview = platform::build_webview(builder, &window, &origins)?;
+        let webview = platform::build_webview(builder, &window, &origins)
+            .map_err(|source| PdfError::WebView { data_dir, source })?;
         platform::prepare_export_view(&webview);
 
         let timer_sink = Arc::clone(&sink);
@@ -988,6 +1024,60 @@ impl NavigationAllowlist {
     /// The origins allowed, as `scheme://host[:port]`.
     pub fn origins(&self) -> impl Iterator<Item = String> + '_ {
         self.origins.iter().map(url::Origin::ascii_serialization)
+    }
+}
+
+/// A host application's choices for the hidden export webview, for
+/// [`ExportSession::start_with_view_options`]. The default is what mbr itself
+/// uses, i.e. what [`ExportSession::start`] does.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ExportViewOptions {
+    navigation: NavigationAllowlist,
+    webview_data_dir: Option<PathBuf>,
+}
+
+impl ExportViewOptions {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Origins besides the exported page's own the view may navigate to
+    /// (none by default). See [`NavigationAllowlist`].
+    pub fn with_navigation(mut self, navigation: NavigationAllowlist) -> Self {
+        self.navigation = navigation;
+        self
+    }
+
+    /// **Windows:** the WebView2 user data folder (profile: cookies,
+    /// `localStorage`, caches) the export view uses, instead of mbr's
+    /// `%LOCALAPPDATA%\mbr\WebView2`. Give an absolute path; it is created if
+    /// missing. Ignored on macOS and Linux, where the view keeps the platform
+    /// default as before.
+    ///
+    /// The folder may be the one the host's own webviews use, in this
+    /// process or another, but WebView2 refuses a second environment on a
+    /// folder whose environment has *different* options, and the export then
+    /// fails with [`PdfError::WebView`]. mbr sets none of the options wry
+    /// folds into the environment: wry's defaults, i.e. no
+    /// `with_additional_browser_args` (wry's own default arguments), no
+    /// autoplay, no proxy, browser extensions off, the default scroll-bar
+    /// style, the user's UI language. A host sharing the folder must build
+    /// its webviews the same way (and with the same wry), or give the export
+    /// a folder of its own.
+    pub fn with_webview_data_dir(mut self, dir: impl Into<PathBuf>) -> Self {
+        self.webview_data_dir = Some(dir.into());
+        self
+    }
+
+    /// The origins the view may navigate to besides the page's own.
+    pub fn navigation(&self) -> &NavigationAllowlist {
+        &self.navigation
+    }
+
+    /// The WebView2 data folder named with
+    /// [`Self::with_webview_data_dir`], if any.
+    pub fn webview_data_dir(&self) -> Option<&Path> {
+        self.webview_data_dir.as_deref()
     }
 }
 

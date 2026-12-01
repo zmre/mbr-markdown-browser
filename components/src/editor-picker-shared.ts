@@ -208,12 +208,14 @@ export function deriveExistingFolders(urlPaths: readonly string[]): Set<string> 
  */
 export function fsPathToApproxUrl(fsPath: string, indexFile = 'index.md'): string {
   const segs = segments(fsPath);
-  let leaf = segs.pop() ?? '';
-  // Strip a single extension from the leaf.
-  const dot = leaf.lastIndexOf('.');
-  if (dot > 0) leaf = leaf.slice(0, dot);
-  const indexStem = indexFile.replace(/\.[^.]+$/, '');
-  if (leaf !== indexStem) segs.push(leaf);
+  const name = segs.pop() ?? '';
+  // Only the index file itself collapses onto its folder (`index.markdown`
+  // beside an `index.md` index file is the note `…/index/`).
+  if (name !== indexFile) {
+    // Strip a single extension from the leaf.
+    const dot = name.lastIndexOf('.');
+    segs.push(dot > 0 ? name.slice(0, dot) : name);
+  }
   const path = segs.join('/');
   return normalizeUrl('/' + path);
 }

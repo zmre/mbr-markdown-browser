@@ -328,6 +328,23 @@ impl Args {
         }
     }
 
+    /// Whether this invocation opens the GUI window: none of the other modes
+    /// (`-s`, `--stdout`, `-b`, `--check-links-only`, `--pdf`, the extract
+    /// flags) was asked for.
+    #[cfg(feature = "gui")]
+    pub fn is_gui_mode(&self) -> bool {
+        #[cfg(feature = "media-metadata")]
+        let extracting = self.extract_video_metadata || self.extract_pdf_cover;
+        #[cfg(not(feature = "media-metadata"))]
+        let extracting = false;
+        !self.server
+            && !self.stdout
+            && !self.build
+            && !self.check_links_only
+            && !self.pdf
+            && !extracting
+    }
+
     /// The static build's output folder: `--output`, else `build`.
     pub fn build_output_dir(&self) -> PathBuf {
         self.output
@@ -695,6 +712,19 @@ mod tests {
         let args = Args::parse_from(["mbr", "-g"]);
         assert!(args.gui);
         assert!(!args.server);
+    }
+
+    #[cfg(feature = "gui")]
+    #[test]
+    fn test_is_gui_mode_only_without_another_mode() {
+        assert!(Args::parse_from(["mbr"]).is_gui_mode());
+        assert!(Args::parse_from(["mbr", "-g"]).is_gui_mode());
+        for flag in ["-s", "--stdout", "-b", "--check-links-only", "--pdf"] {
+            assert!(
+                !Args::parse_from(["mbr", flag]).is_gui_mode(),
+                "{flag} is not GUI mode"
+            );
+        }
     }
 
     #[test]

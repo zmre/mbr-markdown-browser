@@ -106,6 +106,7 @@ describe('shouldReloadFor on a page that is not a note', () => {
   it('lets a 404 follow the note its URL would serve', () => {
     const missing = listing('/notes/idea/')
     expect(shouldReloadFor(change('notes/idea.md', { event: 'created' }), missing)).toBe(true)
+    expect(shouldReloadFor(change('notes/idea.markdown', { event: 'created' }), missing)).toBe(true)
     expect(shouldReloadFor(change('notes/idea/index.md', { event: 'created' }), missing)).toBe(true)
     expect(shouldReloadFor(change('notes/other.md', { event: 'created' }), missing)).toBe(false)
   })

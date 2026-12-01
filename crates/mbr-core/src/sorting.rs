@@ -298,8 +298,11 @@ fn get_frontmatter_field(file: &Value, field: &str) -> Option<String> {
 /// Extracts filename without extension from the name field.
 fn get_filename_without_ext(file: &Value) -> Option<String> {
     file.get("name").and_then(|v| v.as_str()).map(|name| {
-        // Remove .md extension if present
-        name.strip_suffix(".md").unwrap_or(name).to_string()
+        // Remove the default markdown extensions (`.md`, `.markdown`) if present
+        name.strip_suffix(".md")
+            .or_else(|| name.strip_suffix(".markdown"))
+            .unwrap_or(name)
+            .to_string()
     })
 }
 
@@ -307,6 +310,14 @@ fn get_filename_without_ext(file: &Value) -> Option<String> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn filename_without_ext_strips_default_markdown_extensions() {
+        let stem = |name: &str| get_filename_without_ext(&json!({ "name": name }));
+        assert_eq!(stem("guide.md").as_deref(), Some("guide"));
+        assert_eq!(stem("guide.markdown").as_deref(), Some("guide"));
+        assert_eq!(stem("photo.png").as_deref(), Some("photo.png"));
+    }
 
     fn make_file(name: &str, title: Option<&str>, order: Option<i64>) -> Value {
         let mut frontmatter = serde_json::Map::new();

@@ -138,7 +138,7 @@ impl std::fmt::Debug for LinkTransformConfig {
 impl Default for LinkTransformConfig {
     fn default() -> Self {
         Self {
-            markdown_extensions: vec!["md".to_string()],
+            markdown_extensions: vec!["md".to_string(), "markdown".to_string()],
             index_file: "index.md".to_string(),
             is_index_file: false,
             url_depth: None,
@@ -300,7 +300,7 @@ fn transform(url: &str, config: &LinkTransformConfig, to_viewer: bool) -> String
 
     // Check if it's a markdown file
     if let Some(base_path) = strip_markdown_extension(remaining_path, &config.markdown_extensions) {
-        let final_path = markdown_page_path(base_path, config);
+        let final_path = markdown_page_path(base_path, remaining_path, config);
 
         // Handle edge case: if final_path is empty and we have no prefix, use "./"
         if final_path.is_empty() && prefix.is_empty() {
@@ -330,22 +330,25 @@ fn transform(url: &str, config: &LinkTransformConfig, to_viewer: bool) -> String
 /// `guide` → `guide/`, `docs/index` → `docs/`, `index` → `""` (the folder the
 /// path is relative to).
 ///
+/// `authored` is the same path with its extension (`docs/index.md`): only a
+/// file named exactly [`LinkTransformConfig::index_file`] collapses to its
+/// folder, mirroring `repo::build_markdown_url_path`. Another markdown
+/// extension on the same stem (`docs/index.markdown` beside an `index.md`
+/// index file) is an ordinary note at `docs/index/`, which is where the
+/// server and the static build put it.
+///
 /// Shared by the relative and root-relative branches of [`transform_link`], so
 /// the index-file collapse is stated once.
-fn markdown_page_path(base_path: &str, config: &LinkTransformConfig) -> String {
-    let index_stem = config
-        .index_file
-        .strip_suffix(".md")
-        .or_else(|| config.index_file.strip_suffix(".markdown"))
-        .unwrap_or(&config.index_file);
-
+fn markdown_page_path(base_path: &str, authored: &str, config: &LinkTransformConfig) -> String {
     // The link targets an index file only when the *final path segment* is
-    // exactly the index stem — mirroring `repo::build_markdown_url_path`. A
-    // plain `ends_with` also matched "site-index", "myindex" and "subindex",
-    // rewriting them to "../site-/", "../my/" and "../sub/": dead links, or
-    // worse, a live link to a different page.
-    let is_index_target =
-        base_path == index_stem || base_path.ends_with(&format!("/{}", index_stem));
+    // exactly the index file. A plain `ends_with` also matched "site-index",
+    // "myindex" and "subindex", rewriting them to "../site-/", "../my/" and
+    // "../sub/": dead links, or worse, a live link to a different page.
+    let index_file = config.index_file.as_str();
+    let is_index_target = authored == index_file
+        || authored
+            .strip_suffix(index_file)
+            .is_some_and(|dir| dir.ends_with('/'));
 
     if !is_index_target {
         return format!("{}/", base_path);
@@ -353,8 +356,8 @@ fn markdown_page_path(base_path: &str, config: &LinkTransformConfig) -> String {
 
     // Collapse the index file to its directory.
     let stripped = base_path
-        .strip_suffix(index_stem)
-        .unwrap_or(base_path)
+        .rsplit_once('/')
+        .map_or("", |(dir, _)| dir)
         .trim_end_matches('/');
     if stripped.is_empty() {
         String::new()
@@ -392,7 +395,11 @@ pub fn canonicalize_root_relative(url: &str, config: &LinkTransformConfig) -> St
         if site_relative.is_empty() {
             return url.to_string();
         }
-        return format!("/{}{}", markdown_page_path(site_relative, config), suffix);
+        return format!(
+            "/{}{}",
+            markdown_page_path(site_relative, path.trim_start_matches('/'), config),
+            suffix
+        );
     }
 
     if !path.ends_with('/') && probe_wants_slash(&path, config) {
@@ -674,6 +681,39 @@ mod tests {
         assert_eq!(
             transform_link("other.markdown", &regular_config()),
             "../other/"
+        );
+    }
+
+    /// Only the configured index file collapses to its folder: with
+    /// `index_file = "index.md"`, `index.markdown` is an ordinary note served
+    /// at `…/index/` (the URL `repo::build_markdown_url_path` gives it), so a
+    /// link to it must not land on the folder's listing.
+    #[test]
+    fn test_index_stem_with_other_extension_is_a_plain_note() {
+        let config = LinkTransformConfig::default();
+        assert_eq!(transform_link("docs/index.md", &config), "../docs/");
+        assert_eq!(
+            transform_link("docs/index.markdown", &config),
+            "../docs/index/"
+        );
+        assert_eq!(transform_link("/docs/index.md", &config), "/docs/");
+        assert_eq!(
+            transform_link("/docs/index.markdown#x", &config),
+            "/docs/index/#x"
+        );
+        assert_eq!(transform_link("/index.md", &config), "/");
+        // A configured `index.markdown` collapses, and `index.md` then does not.
+        let markdown_index = LinkTransformConfig {
+            index_file: "index.markdown".to_string(),
+            ..LinkTransformConfig::default()
+        };
+        assert_eq!(
+            transform_link("docs/index.markdown", &markdown_index),
+            "../docs/"
+        );
+        assert_eq!(
+            transform_link("docs/index.md", &markdown_index),
+            "../docs/index/"
         );
     }
 

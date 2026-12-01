@@ -153,8 +153,10 @@ Pre-built binaries are available on the [GitHub Releases](https://github.com/zmr
 | macOS | `mbr-cli-macos-arm64.tar.gz` | Command-line binary only |
 | Linux | `mbr-linux-x86_64.tar.gz` | Command-line binary |
 | Linux | `mbr-linux-arm64.tar.gz` | Command-line binary, aarch64 |
-| Windows | `mbr-windows-x86_64.zip` | See limitations below |
-| Windows | `mbr-windows-aarch64.zip` | ARM64, see limitations below |
+| Windows | `mbr-windows-x86_64.msi` | Installer, see [Windows](#windows) |
+| Windows | `mbr-windows-aarch64.msi` | Installer, ARM64 |
+| Windows | `mbr-windows-x86_64.zip` | Portable `mbr.exe` |
+| Windows | `mbr-windows-aarch64.zip` | Portable `mbr.exe`, ARM64 |
 
 > **Intel Macs are not supported.** Prebuilt macOS downloads are Apple Silicon
 > (arm64) only. Intel (x86_64) macOS builds were dropped, because Apple has not
@@ -203,11 +205,42 @@ avoids the quarantine flag entirely, since they do not set it.
 
 ### Windows
 
-Unzip the archive matching your machine — `mbr-windows-x86_64.zip` on Intel and
-AMD, `mbr-windows-aarch64.zip` on ARM64 — and run `mbr.exe`. The binary is
-self-contained and does not need the Visual C++ Redistributable, because the C
-runtime is linked statically. GUI mode needs the Microsoft Edge WebView2
-runtime, which ships with Windows 11 and current Windows 10.
+Download the installer matching your machine — `mbr-windows-x86_64.msi` on
+Intel and AMD, `mbr-windows-aarch64.msi` on ARM64 — and open it. Click
+**Next**, then **Install** (Windows asks for administrator approval), and the
+last page's **Launch mbr** box (checked) starts mbr when you click **Finish**.
+It installs mbr into Program Files for all users, with:
+
+* a Start Menu entry (with mbr's icon), which asks for a folder or file to open;
+
+* **Open with → mbr** for `.md` and `.markdown` files (mbr does not take
+  them over; choose it under **Open with**, or make it the default in
+  **Settings → Apps → Default apps**);
+
+* **Open in mbr** on a folder's right-click menu (under **Show more options**
+  on Windows 11).
+
+The installer is **not code-signed**, so Windows SmartScreen stops it the first
+time with "Windows protected your PC": click **More info**, then **Run
+anyway**. A newer installer replaces an installed older version. To uninstall,
+use **Settings → Apps → Installed apps → mbr → Uninstall**. For an unattended
+install, `msiexec /i mbr-windows-x86_64.msi /qn` (from an administrator
+prompt) shows no pages and starts nothing.
+
+The **portable** alternative is the zip (`mbr-windows-x86_64.zip`,
+`mbr-windows-aarch64.zip`): unzip it anywhere and double-click `mbr.exe`.
+Nothing is installed; SmartScreen may warn about it the same way.
+
+Either way `mbr.exe` is self-contained and does not need the Visual C++
+Redistributable, because the C runtime is linked statically. GUI mode needs the
+Microsoft Edge WebView2 runtime, which ships with Windows 11 and current
+Windows 10, and keeps its browser data under `%LOCALAPPDATA%\mbr\WebView2`.
+
+`mbr.exe` is a windowed program, so starting it never opens a console window.
+From a terminal it still prints its output and errors there, but the prompt
+comes back first; to wait for it (and get its exit code), run
+`start /wait mbr …` in cmd or `Start-Process -Wait mbr …` in PowerShell. See
+[GUI mode on Windows](../modes/gui.md#windows).
 
 Two features are missing from Windows builds because their dependencies do not
 build on `windows-msvc` without a prebuilt ffmpeg SDK:

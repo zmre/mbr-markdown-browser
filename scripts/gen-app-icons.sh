@@ -14,6 +14,8 @@
 #   macos/AppIcon.icns                                  iconutil of the iconset
 #   macos/MBR.app-template/Contents/Resources/AppIcon.icns   a copy of it
 #   macos/Assets.car                                    actool's compiled icon
+#   windows/mbr.ico                                     mbr.exe's icon, from the
+#                                                       iconset (gen-windows-icon.sh)
 #
 # The Mac app ships its icon twice. Assets.car is the real one: macOS 26 looks
 # up the asset Info.plist's CFBundleIconName names (AppIcon) in the bundle's
@@ -301,6 +303,9 @@ else
     echo "  wrote $CAR — git add it; the flake copies only tracked files"
 fi
 
+# --- Step D: the Windows icon, from the iconset above ------------------------
+"$PROJECT_ROOT/scripts/gen-windows-icon.sh"
+
 echo ""
 echo "Done. Regenerated:"
 echo "  $ICON_PKG/Assets/{lines,nodes}.svg"
@@ -308,3 +313,4 @@ echo "  $ICONSET/*.png"
 echo "  $ICNS"
 echo "  $BUNDLE_ICNS"
 echo "  $CAR"
+echo "  $PROJECT_ROOT/windows/mbr.ico"

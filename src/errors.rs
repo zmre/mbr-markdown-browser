@@ -11,6 +11,14 @@ pub use mbr_server::errors::ServerError;
 #[cfg(feature = "gui")]
 use thiserror::Error;
 
+/// `" (WebView2 data folder: …)"` for a webview creation error, or nothing
+/// when mbr chose no data folder.
+#[cfg(feature = "gui")]
+fn in_data_folder(dir: Option<&std::path::Path>) -> String {
+    dir.map(|dir| format!(" (WebView2 data folder: {})", dir.display()))
+        .unwrap_or_default()
+}
+
 /// Errors related to the browser/GUI window.
 #[cfg(feature = "gui")]
 #[derive(Debug, Error)]
@@ -18,8 +26,14 @@ pub enum BrowserError {
     #[error("Failed to create window")]
     WindowCreationFailed(#[source] tao::error::OsError),
 
-    #[error("Failed to create webview")]
-    WebViewCreationFailed(#[source] wry::Error),
+    #[error("Failed to create webview{}", in_data_folder(data_dir.as_deref()))]
+    WebViewCreationFailed {
+        /// The WebView2 data folder it was given (Windows), so an access
+        /// error says where; `None` elsewhere.
+        data_dir: Option<std::path::PathBuf>,
+        #[source]
+        source: wry::Error,
+    },
 
     #[error("Failed to load icon")]
     IconLoadFailed(String),
@@ -103,8 +117,13 @@ pub enum PdfError {
     #[error("Could not create the export window")]
     Window(#[source] tao::error::OsError),
 
-    #[error("Could not create the export webview")]
-    WebView(#[source] wry::Error),
+    #[error("Could not create the export webview{}", in_data_folder(data_dir.as_deref()))]
+    WebView {
+        /// As [`BrowserError::WebViewCreationFailed`]'s.
+        data_dir: Option<std::path::PathBuf>,
+        #[source]
+        source: wry::Error,
+    },
 
     /// The page reported that it could not prepare itself for paper.
     /// The note names a page template (`template:`) that cannot be used.

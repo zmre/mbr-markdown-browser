@@ -333,8 +333,8 @@ library:
 [dependencies]
 mbr-markdown-browser = { version = "…", default-features = false, features = ["gui"] }
 # The same tao and wry mbr uses: the host passes its own event loop in.
-tao = "0.37"
-wry = "0.57"
+tao = "0.38"
+wry = "0.58"
 ```
 
 `gui` brings the exporter and, through `server`, mbr's HTTP server, and
@@ -451,6 +451,35 @@ read: allow only sites you would trust with the content. `allow_origin`, and
 `start` for the exported URL, refuse anything that is not `http(s)` with a host
 (`PdfError::ExportUrl`). Navigation control does not cover `fetch` or images;
 send a `Content-Security-Policy` with the pages for those.
+
+**On Windows the export view uses mbr's WebView2 data folder**,
+`%LOCALAPPDATA%\mbr\WebView2`, as mbr's own windows do, unless the host names
+one. To keep the export's profile in the host's own app folder, pass an
+`ExportViewOptions` to `ExportSession::start_with_view_options` (same
+arguments as `start`; the options also carry the navigation allowlist):
+
+```rust
+use mbr::pdf_export::{ExportSession, ExportViewOptions, NavigationAllowlist};
+
+let view = ExportViewOptions::new()
+    .with_webview_data_dir(r"C:\Users\me\AppData\Local\MyApp\WebView2")
+    .with_navigation(NavigationAllowlist::new()); // optional
+let session = ExportSession::start_with_view_options(
+    target, url, options, output, sink, view,
+)?;
+```
+
+The folder is created if missing; give an absolute path. On macOS and Linux it
+is ignored and the view keeps the platform default. It may be the folder the
+host's own webviews use, but WebView2 refuses a second environment on a
+folder whose environment has **different options**, and the export then fails
+with `PdfError::WebView`. mbr sets none of the options wry folds into the
+environment — no `with_additional_browser_args`, autoplay, proxy, browser
+extensions or scroll-bar style — so share a folder only with webviews built
+the same way (and with the same wry); otherwise give the export a folder of
+its own. Choosing the folder this way, rather than with the
+`WEBVIEW2_USER_DATA_FOLDER` environment variable, leaves the processes the
+host launches unaffected.
 
 **Keep tao and wry in step.** `ExportSession::start` takes tao's
 `EventLoopWindowTarget`, so the host must use the same tao (and the wry it

@@ -545,13 +545,41 @@ jobs:
           }
           Write-Host "OK: no Visual C++ Redistributable dependency"
 
+      # The release exe is a GUI-subsystem program (main.rs's
+      # `windows_subsystem`; debug builds, which the tests above use, are not),
+      # and PowerShell does not wait for one unless its output is captured. So
+      # each call is captured, which also checks that output redirected away
+      # from a console still arrives (`attach_parent_console`).
       - name: Smoke test the binary
+        shell: pwsh
         run: |
-          ./target/release/mbr.exe --version
-          ./target/release/mbr.exe -b docs --output build-test --fail-on-broken-links
+          $version = ./target/release/mbr.exe --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (-not ("$version" -match 'mbr')) { Write-Host "::error::no --version output: '$version'"; exit 1 }
+          Write-Host $version
+          ./target/release/mbr.exe -b docs --output build-test --fail-on-broken-links | Out-Host
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      # Downloadable from the workflow run summary, so a Windows machine can try
-      # a build without waiting for a release.
+      # The installer release.yml ships, built the same way, so a broken
+      # windows/mbr.wxs (or WiX install) fails here rather than at release time,
+      # and every PR run has an installer to try (the msi artifact below). The
+      # version is the workspace's (the first `version = ` line of Cargo.toml,
+      # as release.yml reads it), so a later release upgrades a test install.
+      - name: Install .NET
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: "8.0.x"
+
+      - name: Build msi
+        shell: pwsh
+        run: |
+          $version = (Select-String -Path Cargo.toml -Pattern '^version = "([^"]+)"' |
+            Select-Object -First 1).Matches[0].Groups[1].Value
+          ./scripts/build-msi.ps1 -Arch ${{ matrix.arch }} -Version $version
+
+      # Downloadable from the workflow run summary (PRs included), so a Windows
+      # machine can try a build without waiting for a release: the bare exe
+      # and, separately, the installer.
       - name: Upload binary
         uses: actions/upload-artifact@v7
         with:
@@ -559,6 +587,14 @@ jobs:
           path: target/release/mbr.exe
           if-no-files-found: error
           retention-days: 14
+
+      - name: Upload msi
+        uses: actions/upload-artifact@v7
+        with:
+          name: mbr-windows-${{ matrix.arch }}-msi
+          path: mbr-windows-${{ matrix.arch }}.msi
+          if-no-files-found: error
+          retention-days: 7
 
   # Everything CI does on macOS, in ONE job: the macOS legs of `lint`, `test`
   # and `build`, plus the Swift checks. macOS runners are a scarce pool, and

@@ -29,7 +29,7 @@ use std::path::PathBuf;
 use crate::file_write::FileWriteLocks;
 use crate::link_grep::{
     LinkScanFile, compute_patterns_for_folder, compute_relative_path, get_folder_url_path,
-    link_scan_files,
+    link_scan_files, optional_markdown_extension,
 };
 use mbr_core::link_index::{is_internal_link, normalize_url_path, resolve_relative_url};
 use mbr_core::relationships::normalize_name;
@@ -78,7 +78,7 @@ fn reclassify_target(matched: &str, new_abs: &str, new_rel: &str) -> String {
 ///
 /// Handles inline links `[t](target)`, reference definitions `[ref]: target`,
 /// and path-style wiki links `[[dir/target]]`. The original link style
-/// (absolute / relative / `./`), any `.md` extension, trailing slash,
+/// (absolute / relative / `./`), any markdown extension (`.md`, `.markdown`, … as configured), trailing slash,
 /// `#anchor`, `?query`, and wiki `|display` are preserved verbatim. Bare
 /// `[[Name]]` links are intentionally left alone (see
 /// [`rewrite_bare_wikilinks_for_rename`]). Idempotent.
@@ -87,6 +87,7 @@ pub fn rewrite_links_for_move(
     new_url: &str,
     source_folder: &str,
     content: &str,
+    markdown_extensions: &[String],
 ) -> String {
     if old_url.trim_matches('/').is_empty() {
         return content.to_string();
@@ -106,11 +107,12 @@ pub fn rewrite_links_for_move(
         .collect::<Vec<_>>()
         .join("|");
 
+    let ext = optional_markdown_extension(markdown_extensions);
     let mut out = content.to_string();
 
     // Inline: [text](target(.md)?(/)?(#anchor|?query)?)
     if let Ok(re) = Regex::new(&format!(
-        r"(?P<pre>\[[^\]]*\]\()(?P<t>{alt})(?P<ext>(?:\.md)?)(?P<slash>/?)(?P<suf>(?:[#?][^)]*)?)(?P<post>\))"
+        r"(?P<pre>\[[^\]]*\]\()(?P<t>{alt})(?P<ext>{ext})(?P<slash>/?)(?P<suf>(?:[#?][^)]*)?)(?P<post>\))"
     )) {
         out = re
             .replace_all(&out, |c: &Captures| {
@@ -132,7 +134,7 @@ pub fn rewrite_links_for_move(
     // crate has no lookahead) so `/docs/guide` never matches inside
     // `/docs/guide-2`; the boundary char is re-emitted verbatim.
     if let Ok(re) = Regex::new(&format!(
-        r"(?m)(?P<pre>^[ \t]*\[[^\]]+\]:[ \t]*)(?P<t>{alt})(?P<ext>(?:\.md)?)(?P<slash>/?)(?P<suf>(?:[#?]\S*)?)(?P<b>[ \t]|$)"
+        r"(?m)(?P<pre>^[ \t]*\[[^\]]+\]:[ \t]*)(?P<t>{alt})(?P<ext>{ext})(?P<slash>/?)(?P<suf>(?:[#?]\S*)?)(?P<b>[ \t]|$)"
     )) {
         out = re
             .replace_all(&out, |c: &Captures| {
@@ -158,7 +160,7 @@ pub fn rewrite_links_for_move(
             .collect::<Vec<_>>()
             .join("|");
         if let Ok(re) = Regex::new(&format!(
-            r"(?i)(?P<pre>\[\[)(?P<t>{walt})(?P<ext>(?:\.md)?)(?P<slash>/?)(?P<anchor>(?:#[^\]|]*)?)(?P<disp>(?:\|[^\]]*)?)(?P<post>\]\])"
+            r"(?i)(?P<pre>\[\[)(?P<t>{walt})(?P<ext>{ext})(?P<slash>/?)(?P<anchor>(?:#[^\]|]*)?)(?P<disp>(?:\|[^\]]*)?)(?P<post>\]\])"
         )) {
             out = re
                 .replace_all(&out, |c: &Captures| {
@@ -521,7 +523,9 @@ pub fn rewrite_inbound_links_for_move(
             if !ac.is_match(&content) {
                 continue;
             }
-            let rewrite = |text: &str| rewrite_links_for_move(old_url, new_url, folder, text);
+            let rewrite = |text: &str| {
+                rewrite_links_for_move(old_url, new_url, folder, text, markdown_extensions)
+            };
             if rewrite_in_place(vault, &file.path, &content, locks, rewrite)? {
                 changed.push(file.key.clone());
             }
@@ -604,6 +608,11 @@ pub fn rewrite_bare_wikilinks_for_rename(
 mod tests {
     use super::*;
 
+    /// The default `markdown_extensions`.
+    fn md() -> Vec<String> {
+        mbr_core::Config::default().markdown_extensions
+    }
+
     // ===== rewrite_in_place: concurrent writers =====
 
     /// A write that lands between the walker's unlocked read and its own write
@@ -619,7 +628,7 @@ mod tests {
         let vault = mbr_core::vault::LocalVault::new(temp.path());
         let note = VaultPath::new("note.md").unwrap();
         let locks = FileWriteLocks::default();
-        let rewrite = |text: &str| rewrite_links_for_move("/guide/", "/manual/", "/", text);
+        let rewrite = |text: &str| rewrite_links_for_move("/guide/", "/manual/", "/", text, &md());
 
         std::thread::scope(|scope| {
             // Another writer holds the file while it toggles the task.
@@ -647,7 +656,7 @@ mod tests {
         let vault = mbr_core::vault::LocalVault::new(temp.path());
         let note = VaultPath::new("note.md").unwrap();
         let locks = FileWriteLocks::default();
-        let rewrite = |text: &str| rewrite_links_for_move("/guide/", "/manual/", "/", text);
+        let rewrite = |text: &str| rewrite_links_for_move("/guide/", "/manual/", "/", text, &md());
         assert!(
             !rewrite_in_place(&vault, &note, "No links here.\n", Some(&locks), rewrite).unwrap()
         );
@@ -767,7 +776,8 @@ mod tests {
     fn absolute_inline_link_rewritten() {
         // A sibling folder links absolutely; style preserved.
         let content = "See [Guide](/docs/guide/).";
-        let out = rewrite_links_for_move("/docs/guide/", "/docs/manual/", "/notes/", content);
+        let out =
+            rewrite_links_for_move("/docs/guide/", "/docs/manual/", "/notes/", content, &md());
         assert_eq!(out, "See [Guide](/docs/manual/).");
     }
 
@@ -775,14 +785,14 @@ mod tests {
     fn relative_inline_link_rewritten() {
         // Same-folder relative link: /docs/ folder → `guide/`.
         let content = "See [Guide](guide/).";
-        let out = rewrite_links_for_move("/docs/guide/", "/docs/manual/", "/docs/", content);
+        let out = rewrite_links_for_move("/docs/guide/", "/docs/manual/", "/docs/", content, &md());
         assert_eq!(out, "See [Guide](manual/).");
     }
 
     #[test]
     fn dot_slash_relative_link_rewritten() {
         let content = "See [Guide](./guide/).";
-        let out = rewrite_links_for_move("/docs/guide/", "/docs/manual/", "/docs/", content);
+        let out = rewrite_links_for_move("/docs/guide/", "/docs/manual/", "/docs/", content, &md());
         assert_eq!(out, "See [Guide](./manual/).");
     }
 
@@ -790,35 +800,56 @@ mod tests {
     fn parent_traversal_relative_link_rewritten() {
         // From /docs/sub/ a link to /docs/guide/ is `../guide/`.
         let content = "See [Guide](../guide/).";
-        let out = rewrite_links_for_move("/docs/guide/", "/docs/manual/", "/docs/sub/", content);
+        let out = rewrite_links_for_move(
+            "/docs/guide/",
+            "/docs/manual/",
+            "/docs/sub/",
+            content,
+            &md(),
+        );
         assert_eq!(out, "See [Guide](../manual/).");
     }
 
     #[test]
     fn md_extension_preserved() {
         let content = "See [Guide](guide.md).";
-        let out = rewrite_links_for_move("/docs/guide/", "/docs/manual/", "/docs/", content);
+        let out = rewrite_links_for_move("/docs/guide/", "/docs/manual/", "/docs/", content, &md());
         assert_eq!(out, "See [Guide](manual.md).");
+    }
+
+    /// `.markdown` is a default markdown extension: a link spelled with it is
+    /// rewritten like a `.md` one, keeping its spelling.
+    #[test]
+    fn markdown_extension_preserved() {
+        let content =
+            "See [Guide](guide.markdown#intro) and [ref].\n\n[ref]: /docs/guide.markdown\n";
+        let out = rewrite_links_for_move("/docs/guide/", "/docs/manual/", "/docs/", content, &md());
+        assert_eq!(
+            out,
+            "See [Guide](manual.markdown#intro) and [ref].\n\n[ref]: /docs/manual.markdown\n"
+        );
     }
 
     #[test]
     fn trailing_slash_and_anchor_preserved() {
         let content = "See [Guide](/docs/guide/#intro).";
-        let out = rewrite_links_for_move("/docs/guide/", "/docs/manual/", "/notes/", content);
+        let out =
+            rewrite_links_for_move("/docs/guide/", "/docs/manual/", "/notes/", content, &md());
         assert_eq!(out, "See [Guide](/docs/manual/#intro).");
     }
 
     #[test]
     fn query_string_preserved() {
         let content = "See [Guide](/docs/guide?tab=1).";
-        let out = rewrite_links_for_move("/docs/guide/", "/docs/manual/", "/notes/", content);
+        let out =
+            rewrite_links_for_move("/docs/guide/", "/docs/manual/", "/notes/", content, &md());
         assert_eq!(out, "See [Guide](/docs/manual?tab=1).");
     }
 
     #[test]
     fn md_extension_with_anchor_preserved() {
         let content = "See [Guide](guide.md#intro).";
-        let out = rewrite_links_for_move("/docs/guide/", "/docs/manual/", "/docs/", content);
+        let out = rewrite_links_for_move("/docs/guide/", "/docs/manual/", "/docs/", content, &md());
         assert_eq!(out, "See [Guide](manual.md#intro).");
     }
 
@@ -828,14 +859,15 @@ mod tests {
     fn prefix_collision_not_rewritten() {
         // Moving /docs/guide must NOT touch links to /docs/guide-2.
         let content = "A [x](/docs/guide-2/) and [y](/docs/guide/).";
-        let out = rewrite_links_for_move("/docs/guide/", "/docs/manual/", "/notes/", content);
+        let out =
+            rewrite_links_for_move("/docs/guide/", "/docs/manual/", "/notes/", content, &md());
         assert_eq!(out, "A [x](/docs/guide-2/) and [y](/docs/manual/).");
     }
 
     #[test]
     fn prefix_collision_relative_not_rewritten() {
         let content = "A [x](guide-2/) and [y](guide/).";
-        let out = rewrite_links_for_move("/docs/guide/", "/docs/manual/", "/docs/", content);
+        let out = rewrite_links_for_move("/docs/guide/", "/docs/manual/", "/docs/", content, &md());
         assert_eq!(out, "A [x](guide-2/) and [y](manual/).");
     }
 
@@ -845,21 +877,24 @@ mod tests {
     fn reference_definition_rewritten_use_untouched() {
         // The [ref]: url definition is rewritten; the [text][ref] use is not a URL.
         let content = "Intro [see][g] more.\n\n[g]: /docs/guide/\n";
-        let out = rewrite_links_for_move("/docs/guide/", "/docs/manual/", "/notes/", content);
+        let out =
+            rewrite_links_for_move("/docs/guide/", "/docs/manual/", "/notes/", content, &md());
         assert_eq!(out, "Intro [see][g] more.\n\n[g]: /docs/manual/\n");
     }
 
     #[test]
     fn reference_definition_prefix_collision_not_rewritten() {
         let content = "[g]: /docs/guide-2/\n";
-        let out = rewrite_links_for_move("/docs/guide/", "/docs/manual/", "/notes/", content);
+        let out =
+            rewrite_links_for_move("/docs/guide/", "/docs/manual/", "/notes/", content, &md());
         assert_eq!(out, "[g]: /docs/guide-2/\n");
     }
 
     #[test]
     fn reference_definition_with_title_rewritten() {
         let content = "[g]: /docs/guide \"The Guide\"\n";
-        let out = rewrite_links_for_move("/docs/guide/", "/docs/manual/", "/notes/", content);
+        let out =
+            rewrite_links_for_move("/docs/guide/", "/docs/manual/", "/notes/", content, &md());
         assert_eq!(out, "[g]: /docs/manual \"The Guide\"\n");
     }
 
@@ -868,14 +903,14 @@ mod tests {
     #[test]
     fn path_wiki_with_display_rewritten() {
         let content = "See [[docs/guide|The Guide]].";
-        let out = rewrite_links_for_move("/docs/guide/", "/docs/manual/", "/", content);
+        let out = rewrite_links_for_move("/docs/guide/", "/docs/manual/", "/", content, &md());
         assert_eq!(out, "See [[docs/manual|The Guide]].");
     }
 
     #[test]
     fn path_wiki_with_anchor_rewritten() {
         let content = "See [[docs/guide#intro]].";
-        let out = rewrite_links_for_move("/docs/guide/", "/docs/manual/", "/", content);
+        let out = rewrite_links_for_move("/docs/guide/", "/docs/manual/", "/", content, &md());
         assert_eq!(out, "See [[docs/manual#intro]].");
     }
 
@@ -883,7 +918,7 @@ mod tests {
     fn bare_wiki_left_untouched_by_move() {
         // A bare [[guide]] (no slash) is handled by the rename path, not here.
         let content = "See [[guide]].";
-        let out = rewrite_links_for_move("/docs/guide/", "/docs/manual/", "/docs/", content);
+        let out = rewrite_links_for_move("/docs/guide/", "/docs/manual/", "/docs/", content, &md());
         assert_eq!(out, "See [[guide]].");
     }
 
@@ -892,8 +927,9 @@ mod tests {
     #[test]
     fn rewrite_is_idempotent() {
         let content = "See [Guide](/docs/guide/) and [rel](guide/) and [[docs/guide]].";
-        let once = rewrite_links_for_move("/docs/guide/", "/docs/manual/", "/docs/", content);
-        let twice = rewrite_links_for_move("/docs/guide/", "/docs/manual/", "/docs/", &once);
+        let once =
+            rewrite_links_for_move("/docs/guide/", "/docs/manual/", "/docs/", content, &md());
+        let twice = rewrite_links_for_move("/docs/guide/", "/docs/manual/", "/docs/", &once, &md());
         assert_eq!(once, twice);
     }
 
@@ -1016,7 +1052,7 @@ mod tests {
     fn index_target_absolute_link_rewritten() {
         // Moving an index page /docs/ → /guides/: an absolute link is rewritten.
         let content = "Home [docs](/docs/).";
-        let out = rewrite_links_for_move("/docs/", "/guides/", "/notes/", content);
+        let out = rewrite_links_for_move("/docs/", "/guides/", "/notes/", content, &md());
         assert_eq!(out, "Home [docs](/guides/).");
     }
 }

@@ -37,9 +37,11 @@ use tao::keyboard::Key;
 #[cfg(not(target_os = "linux"))]
 use tao::keyboard::KeyCode;
 use tokio::task::JoinHandle;
+use wry::NewWindowResponse;
 #[cfg(target_os = "linux")]
 use wry::WebViewBuilderExtUnix;
-use wry::{NewWindowResponse, WebViewBuilder};
+
+use crate::webview_data::WebViewStorage;
 
 // Scripts driving the GUI-only `<mbr-find-bar>` element from the native Edit menu.
 //
@@ -201,14 +203,24 @@ fn pdf_export_url(on_screen: &str) -> String {
 /// Shows an error dialog without blocking the event loop (a modal dialog
 /// spins its own run loop, and this one is the loop it would spin inside).
 fn show_error_dialog(title: &'static str, description: String) {
-    std::thread::spawn(move || {
-        rfd::MessageDialog::new()
-            .set_level(rfd::MessageLevel::Error)
-            .set_title(title)
-            .set_description(description)
-            .set_buttons(rfd::MessageButtons::Ok)
-            .show();
-    });
+    std::thread::spawn(move || error_dialog(title, &description));
+}
+
+/// Shows an error dialog and waits for it to be dismissed. For a GUI launch
+/// that failed before (or without) an event loop, where the dialog is the
+/// only place the error shows: a Windows GUI-subsystem `mbr.exe` started
+/// from Explorer has no console for stderr.
+pub fn show_startup_error_dialog(description: &str) {
+    error_dialog("mbr could not start", description);
+}
+
+fn error_dialog(title: &str, description: &str) {
+    rfd::MessageDialog::new()
+        .set_level(rfd::MessageLevel::Error)
+        .set_title(title)
+        .set_description(description)
+        .set_buttons(rfd::MessageButtons::Ok)
+        .show();
 }
 
 /// Custom user events for the event loop
@@ -1379,7 +1391,12 @@ pub fn launch_browser(launch: InitialLaunch) -> Result<(), BrowserError> {
     let page_title = Rc::new(RefCell::new(String::new()));
     let title_sink = Rc::clone(&page_title);
 
-    let builder = WebViewBuilder::new()
+    // Kept until the webview is built. On Windows it names the per-user
+    // WebView2 data folder (see `webview_data`).
+    let mut webview_storage = WebViewStorage::new();
+    let webview_data_dir = webview_storage.data_dir();
+    let builder = webview_storage
+        .builder()
         .with_devtools(true)
         .with_url(&initial_url)
         // Without a handler wry allows every navigation, so an application
@@ -1462,7 +1479,10 @@ pub fn launch_browser(launch: InitialLaunch) -> Result<(), BrowserError> {
     #[cfg(not(target_os = "linux"))]
     let webview = builder
         .build(&window)
-        .map_err(BrowserError::WebViewCreationFailed)?;
+        .map_err(|source| BrowserError::WebViewCreationFailed {
+            data_dir: webview_data_dir,
+            source,
+        })?;
     #[cfg(target_os = "linux")]
     let webview = {
         use tao::platform::unix::WindowExtUnix;
@@ -1479,7 +1499,10 @@ pub fn launch_browser(launch: InitialLaunch) -> Result<(), BrowserError> {
             Some(vbox) => builder.build_gtk(vbox),
             None => builder.build_gtk(window.gtk_window()),
         }
-        .map_err(BrowserError::WebViewCreationFailed)?
+        .map_err(|source| BrowserError::WebViewCreationFailed {
+            data_dir: webview_data_dir,
+            source,
+        })?
     };
 
     // Store menu item IDs for event matching

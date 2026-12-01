@@ -21,7 +21,7 @@
  *   media page — no `markdown_source`): the folder its URL names. A file or
  *   folder directly in it changes the listing, a subfolder's index note
  *   changes that folder's title, and a note named like the URL (`/x/` →
- *   `x.md`, `x/index.md`) is what a 404 there is waiting for.
+ *   `x.md`/`x.markdown`, `x/index.md`) is what a 404 there is waiting for.
  *
  * Nothing else: not a sibling `index.md`, not an `.html`/`.css`/`.js` file
  * elsewhere in the repository (both used to reload every note).
@@ -89,8 +89,12 @@ function affectsFolderPage(changed: string, folder: string): boolean {
   if (parent === folder) return true
   // A subfolder's index note names the subfolder in the listing.
   if (parentOf(parent) === folder && /^index\.[^/]+$/i.test(baseName(changed))) return true
-  // `/x/` serves `x.md` once it exists: a 404 there waits for it.
-  return folder !== '' && parentOf(folder) === parent && baseName(changed) === `${baseName(folder)}.md`
+  // `/x/` serves `x.md` (or `x.markdown`, the other default extension) once it
+  // exists: a 404 there waits for it.
+  if (folder === '' || parentOf(folder) !== parent) return false
+  const name = baseName(changed)
+  const stem = baseName(folder)
+  return name === `${stem}.md` || name === `${stem}.markdown`
 }
 
 /**

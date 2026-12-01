@@ -16,6 +16,26 @@ mbr -g /path/to/notes
 
 If no path is provided, mbr uses the current directory.
 
+### Windows
+
+On Windows, start mbr from the Start Menu (after installing the `.msi`, whose
+last page can also start it) or by double-clicking `mbr.exe`: each asks which
+folder or markdown file to open. With the installer, **Open with → mbr** on a `.md` file opens that note
+(`mbr.exe -g "<file>"`), and **Open in mbr** on a folder's right-click menu
+opens the folder. See [Installation](../getting-started/index.md#windows).
+
+`mbr.exe` is a windowed program, so no console window appears beside it.
+Started from a terminal it attaches to that terminal: output and errors still
+print there, and redirected output (`mbr --pdf note.md --output - > note.pdf`)
+still goes where it was sent. The shell does not wait for a windowed program,
+though, so the prompt returns before mbr's output; use `start /wait mbr …` (cmd)
+or `Start-Process -Wait mbr …` (PowerShell) to wait for it and see its exit
+code. If the window cannot start, the error is also shown in a dialog.
+
+The window's browser data (WebView2's profile: page storage, caches) is kept
+per user in `%LOCALAPPDATA%\mbr\WebView2`, never beside `mbr.exe`, so mbr runs
+from Program Files or any other read-only folder.
+
 ## Features
 
 ### Native Menu Bar

@@ -636,6 +636,10 @@ pub struct Config {
     pub host: IpArray,
     pub port: u16,
     pub static_folder: String,
+    /// File extensions rendered as markdown (default `md`, `markdown`). The
+    /// order is the precedence when two notes differ only in extension
+    /// (`foo.md`, `foo.markdown`): both would be served at `/foo/`, so only the
+    /// first is indexed and served (`repo::markdown_extension_rank`).
     pub markdown_extensions: Vec<String>,
     pub theme: String,
     pub index_file: String,
@@ -988,7 +992,7 @@ impl Default for Config {
             host: IpArray([127, 0, 0, 1]),
             port: DEFAULT_PORT,
             static_folder: "static".to_string(),
-            markdown_extensions: vec!["md".to_string()],
+            markdown_extensions: vec!["md".to_string(), "markdown".to_string()],
             theme: "default".to_string(),
             index_file: "index.md".to_string(),
             ignore_dirs: [
@@ -3649,6 +3653,13 @@ mod tests {
             Config::default().markdown_extensions,
             "untouched keys keep the compiled-in default"
         );
+    }
+
+    /// `.markdown` is markdown out of the box, after `.md`: the order is the
+    /// precedence when `foo.md` and `foo.markdown` share a URL.
+    #[test]
+    fn test_markdown_extensions_default_to_md_then_markdown() {
+        assert_eq!(Config::default().markdown_extensions, ["md", "markdown"]);
     }
 
     // ==================== tasks_ignore_globs Tests ====================

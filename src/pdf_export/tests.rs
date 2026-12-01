@@ -766,6 +766,31 @@ fn only_http_origins_can_be_allowed_or_exported() {
     }
 }
 
+#[test]
+fn default_view_options_are_what_start_uses() {
+    let view = ExportViewOptions::default();
+    assert_eq!(view, ExportViewOptions::new());
+    assert_eq!(view.navigation(), &NavigationAllowlist::default());
+    assert_eq!(view.webview_data_dir(), None);
+}
+
+#[test]
+fn view_options_carry_the_hosts_choices() {
+    let navigation = NavigationAllowlist::new()
+        .allow_origin("https://www.youtube.com")
+        .unwrap();
+    let dir = std::env::temp_dir().join("Ledger App").join("WebView2");
+    let view = ExportViewOptions::new()
+        .with_webview_data_dir(&dir)
+        .with_navigation(navigation.clone());
+    assert_eq!(view.navigation(), &navigation);
+    assert_eq!(view.webview_data_dir(), Some(dir.as_path()));
+    // Only the data folder: navigation stays the default.
+    let view = ExportViewOptions::new().with_webview_data_dir(dir.clone());
+    assert_eq!(view.navigation(), &NavigationAllowlist::default());
+    assert_eq!(view.webview_data_dir(), Some(dir.as_path()));
+}
+
 // ---- Linux preflight (pure, so tested everywhere) --------------------------
 
 #[test]
