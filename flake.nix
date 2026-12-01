@@ -18,7 +18,7 @@
     # Use the darwin-specific channel on macOS (better cached for darwin builds)
     # and the standard nixos channel on Linux. Flake inputs can't be selected
     # conditionally, so both are declared and the right one is picked in outputs.
-    nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.05";
+    nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.11";
     nixpkgs-darwin.url = "github:NixOS/nixpkgs/nixpkgs-26.05-darwin";
     rust-overlay.url = "github:oxalica/rust-overlay";
     crane.url = "github:ipetkov/crane";
