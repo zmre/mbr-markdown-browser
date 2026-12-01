@@ -1,5 +1,5 @@
 {
-  "lastUpdate": 1795633755000,
+  "lastUpdate": 1796086184000,
   "repoUrl": "https://github.com/zmre/mbr-markdown-browser",
   "entries": {
     "mbr": [
@@ -8424,6 +8424,557 @@
           }
         ],
         "version": "0.7.5"
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "Patrick Walsh",
+            "email": "zmre@users.noreply.github.com",
+            "username": ""
+          },
+          "committer": {
+            "name": "Patrick Walsh",
+            "email": "zmre@users.noreply.github.com",
+            "username": ""
+          },
+          "id": "25c70dc53063e6e30b49a5bd9a2885c9bdf222cb",
+          "message": "Windows: fix launch, no console window, icon, MSI installer (#405)",
+          "timestamp": "2026-11-30T17:31:53-07:00",
+          "url": "https://github.com/zmre/mbr-markdown-browser/commit/25c70dc53063e6e30b49a5bd9a2885c9bdf222cb"
+        },
+        "date": 1796086184000,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "cache_get_hit",
+            "value": 0.06,
+            "unit": "us",
+            "range": "+/- 0"
+          },
+          {
+            "name": "cache_get_miss",
+            "value": 0.02,
+            "unit": "us",
+            "range": "+/- 0"
+          },
+          {
+            "name": "cache_insert",
+            "value": 0.11,
+            "unit": "us",
+            "range": "+/- 0"
+          },
+          {
+            "name": "cache_insert_eviction",
+            "value": 0.09,
+            "unit": "us",
+            "range": "+/- 0"
+          },
+          {
+            "name": "extract_first_h1/extract/deck",
+            "value": 27.13,
+            "unit": "us",
+            "range": "+/- 0.27"
+          },
+          {
+            "name": "extract_first_h1/extract/large",
+            "value": 49.9,
+            "unit": "us",
+            "range": "+/- 0.44"
+          },
+          {
+            "name": "extract_first_h1/extract/medium",
+            "value": 7.25,
+            "unit": "us",
+            "range": "+/- 0.13"
+          },
+          {
+            "name": "extract_first_h1/extract/small",
+            "value": 0.87,
+            "unit": "us",
+            "range": "+/- 0.01"
+          },
+          {
+            "name": "extract_metadata/extract/deck",
+            "value": 17.79,
+            "unit": "us",
+            "range": "+/- 1.19"
+          },
+          {
+            "name": "extract_metadata/extract/large",
+            "value": 23.57,
+            "unit": "us",
+            "range": "+/- 1.19"
+          },
+          {
+            "name": "extract_metadata/extract/medium",
+            "value": 21.08,
+            "unit": "us",
+            "range": "+/- 0.86"
+          },
+          {
+            "name": "extract_metadata/extract/small",
+            "value": 12.48,
+            "unit": "us",
+            "range": "+/- 0.64"
+          },
+          {
+            "name": "markdown_render/render/deck",
+            "value": 372.86,
+            "unit": "us",
+            "range": "+/- 36.16"
+          },
+          {
+            "name": "markdown_render/render/large",
+            "value": 779.09,
+            "unit": "us",
+            "range": "+/- 44.51"
+          },
+          {
+            "name": "markdown_render/render/medium",
+            "value": 118.08,
+            "unit": "us",
+            "range": "+/- 3.18"
+          },
+          {
+            "name": "markdown_render/render/small",
+            "value": 30.56,
+            "unit": "us",
+            "range": "+/- 1.41"
+          },
+          {
+            "name": "markdown_render/render_marked/deck",
+            "value": 377.82,
+            "unit": "us",
+            "range": "+/- 10.6"
+          },
+          {
+            "name": "markdown_render/render_marked/large",
+            "value": 1672.82,
+            "unit": "us",
+            "range": "+/- 336.51"
+          },
+          {
+            "name": "markdown_render/render_marked/medium",
+            "value": 124.18,
+            "unit": "us",
+            "range": "+/- 3.02"
+          },
+          {
+            "name": "markdown_render/render_marked/small",
+            "value": 30.6,
+            "unit": "us",
+            "range": "+/- 1.22"
+          },
+          {
+            "name": "markdown_render/render_review/deck",
+            "value": 355.2,
+            "unit": "us",
+            "range": "+/- 29.08"
+          },
+          {
+            "name": "markdown_render/render_review/large",
+            "value": 1759.68,
+            "unit": "us",
+            "range": "+/- 250.9"
+          },
+          {
+            "name": "markdown_render/render_review/medium",
+            "value": 359.86,
+            "unit": "us",
+            "range": "+/- 58.24"
+          },
+          {
+            "name": "markdown_render/render_review/small",
+            "value": 32.74,
+            "unit": "us",
+            "range": "+/- 1.96"
+          },
+          {
+            "name": "markdown_render/render_review_marked/deck",
+            "value": 395.95,
+            "unit": "us",
+            "range": "+/- 13.74"
+          },
+          {
+            "name": "markdown_render/render_review_marked/large",
+            "value": 1128.89,
+            "unit": "us",
+            "range": "+/- 223.95"
+          },
+          {
+            "name": "markdown_render/render_review_marked/medium",
+            "value": 144.9,
+            "unit": "us",
+            "range": "+/- 6.38"
+          },
+          {
+            "name": "markdown_render/render_review_marked/small",
+            "value": 31.33,
+            "unit": "us",
+            "range": "+/- 1.73"
+          },
+          {
+            "name": "parse_query/faceted",
+            "value": 0.16,
+            "unit": "us",
+            "range": "+/- 0"
+          },
+          {
+            "name": "parse_query/simple_terms",
+            "value": 0.09,
+            "unit": "us",
+            "range": "+/- 0"
+          },
+          {
+            "name": "parse_query/url_containing",
+            "value": 0.11,
+            "unit": "us",
+            "range": "+/- 0"
+          },
+          {
+            "name": "parse_task_line/fully_annotated",
+            "value": 1.28,
+            "unit": "us",
+            "range": "+/- 0.02"
+          },
+          {
+            "name": "parse_task_line/near_miss",
+            "value": 0.01,
+            "unit": "us",
+            "range": "+/- 0"
+          },
+          {
+            "name": "parse_task_line/plain",
+            "value": 0.1,
+            "unit": "us",
+            "range": "+/- 0"
+          },
+          {
+            "name": "parse_task_line/prose_rejected",
+            "value": 0,
+            "unit": "us",
+            "range": "+/- 0"
+          },
+          {
+            "name": "path_resolver/directory_trailing_slash",
+            "value": 24.67,
+            "unit": "us",
+            "range": "+/- 1.23"
+          },
+          {
+            "name": "path_resolver/markdown_file",
+            "value": 8.26,
+            "unit": "us",
+            "range": "+/- 0.39"
+          },
+          {
+            "name": "path_resolver/not_found",
+            "value": 25.29,
+            "unit": "us",
+            "range": "+/- 0.81"
+          },
+          {
+            "name": "path_resolver/path_traversal",
+            "value": 0.08,
+            "unit": "us",
+            "range": "+/- 0"
+          },
+          {
+            "name": "path_resolver/static_file",
+            "value": 8.46,
+            "unit": "us",
+            "range": "+/- 0.35"
+          },
+          {
+            "name": "path_resolver/tag_page",
+            "value": 26.84,
+            "unit": "us",
+            "range": "+/- 1.71"
+          },
+          {
+            "name": "path_resolver/tag_source_index",
+            "value": 26.6,
+            "unit": "us",
+            "range": "+/- 1.18"
+          },
+          {
+            "name": "populate_basic_metadata/500_files",
+            "value": 0.02,
+            "unit": "us",
+            "range": "+/- 0"
+          },
+          {
+            "name": "push_html_mbr/mbr_defaults/large",
+            "value": 54.18,
+            "unit": "us",
+            "range": "+/- 0.56"
+          },
+          {
+            "name": "push_html_mbr/mbr_defaults/medium",
+            "value": 6.54,
+            "unit": "us",
+            "range": "+/- 0.09"
+          },
+          {
+            "name": "push_html_mbr/mbr_defaults/small",
+            "value": 0.58,
+            "unit": "us",
+            "range": "+/- 0"
+          },
+          {
+            "name": "push_html_no_sections/no_sections/large",
+            "value": 51.15,
+            "unit": "us",
+            "range": "+/- 0.41"
+          },
+          {
+            "name": "push_html_no_sections/no_sections/medium",
+            "value": 6.26,
+            "unit": "us",
+            "range": "+/- 0.06"
+          },
+          {
+            "name": "push_html_no_sections/no_sections/small",
+            "value": 0.59,
+            "unit": "us",
+            "range": "+/- 0"
+          },
+          {
+            "name": "repo_scan_all/50",
+            "value": 623.26,
+            "unit": "us",
+            "range": "+/- 47.63"
+          },
+          {
+            "name": "repo_scan_all/500",
+            "value": 3718.05,
+            "unit": "us",
+            "range": "+/- 209.93"
+          },
+          {
+            "name": "resolve_outbound_links/50_links",
+            "value": 24.02,
+            "unit": "us",
+            "range": "+/- 0.41"
+          },
+          {
+            "name": "scan_source_tasks/marker_dense_500_lines",
+            "value": 54.42,
+            "unit": "us",
+            "range": "+/- 1.19"
+          },
+          {
+            "name": "scan_source_tasks/mixed_500_lines",
+            "value": 88.26,
+            "unit": "us",
+            "range": "+/- 1.56"
+          },
+          {
+            "name": "scan_source_tasks/mixed_500_lines_with_markers",
+            "value": 92.64,
+            "unit": "us",
+            "range": "+/- 1.67"
+          },
+          {
+            "name": "scan_source_tasks/prose_only_500_lines",
+            "value": 8.03,
+            "unit": "us",
+            "range": "+/- 0.13"
+          },
+          {
+            "name": "scan_source_tasks/prose_only_500_lines_with_markers",
+            "value": 15.33,
+            "unit": "us",
+            "range": "+/- 0.3"
+          },
+          {
+            "name": "search/content_500_files",
+            "value": 8863.1,
+            "unit": "us",
+            "range": "+/- 997.92"
+          },
+          {
+            "name": "search/faceted_500_files",
+            "value": 53.57,
+            "unit": "us",
+            "range": "+/- 1.62"
+          },
+          {
+            "name": "search/metadata_500_files",
+            "value": 142.62,
+            "unit": "us",
+            "range": "+/- 3.5"
+          },
+          {
+            "name": "set_marker",
+            "value": 0.06,
+            "unit": "us",
+            "range": "+/- 0"
+          },
+          {
+            "name": "sort_multi_field/100",
+            "value": 35.37,
+            "unit": "us",
+            "range": "+/- 0.57"
+          },
+          {
+            "name": "sort_multi_field/2000",
+            "value": 2473.66,
+            "unit": "us",
+            "range": "+/- 397.92"
+          },
+          {
+            "name": "sort_multi_field/500",
+            "value": 215.9,
+            "unit": "us",
+            "range": "+/- 6.46"
+          },
+          {
+            "name": "sort_single_field/100",
+            "value": 25,
+            "unit": "us",
+            "range": "+/- 1"
+          },
+          {
+            "name": "sort_single_field/2000",
+            "value": 570.77,
+            "unit": "us",
+            "range": "+/- 14.03"
+          },
+          {
+            "name": "sort_single_field/500",
+            "value": 134.25,
+            "unit": "us",
+            "range": "+/- 3.49"
+          },
+          {
+            "name": "standalone_render_source_cold/invoice_template",
+            "value": 979.96,
+            "unit": "us",
+            "range": "+/- 14.35"
+          },
+          {
+            "name": "standalone_render_source_cold/typical_note",
+            "value": 740.2,
+            "unit": "us",
+            "range": "+/- 23.43"
+          },
+          {
+            "name": "standalone_render_source_warm/invoice_template",
+            "value": 351.54,
+            "unit": "us",
+            "range": "+/- 12.63"
+          },
+          {
+            "name": "standalone_render_source_warm/typical_note",
+            "value": 122.96,
+            "unit": "us",
+            "range": "+/- 4.02"
+          },
+          {
+            "name": "tag_index/add_page_10k_pages_parallel",
+            "value": 8646.22,
+            "unit": "us",
+            "range": "+/- 627.08"
+          },
+          {
+            "name": "tag_index/add_page_10k_pages_serial",
+            "value": 5517.91,
+            "unit": "us",
+            "range": "+/- 240.73"
+          },
+          {
+            "name": "tag_index/get_all_tags",
+            "value": 48.98,
+            "unit": "us",
+            "range": "+/- 1.68"
+          },
+          {
+            "name": "tag_index/get_pages_dominant_tag",
+            "value": 482.24,
+            "unit": "us",
+            "range": "+/- 26.95"
+          },
+          {
+            "name": "template_render_markdown/render/large",
+            "value": 14.57,
+            "unit": "us",
+            "range": "+/- 0.33"
+          },
+          {
+            "name": "template_render_markdown/render/medium",
+            "value": 13.47,
+            "unit": "us",
+            "range": "+/- 0.23"
+          },
+          {
+            "name": "template_render_markdown/render/small",
+            "value": 12.97,
+            "unit": "us",
+            "range": "+/- 0.22"
+          },
+          {
+            "name": "template_render_section",
+            "value": 9.59,
+            "unit": "us",
+            "range": "+/- 0.31"
+          },
+          {
+            "name": "transform_link/link/absolute",
+            "value": 0.12,
+            "unit": "us",
+            "range": "+/- 0"
+          },
+          {
+            "name": "transform_link/link/anchor",
+            "value": 0,
+            "unit": "us",
+            "range": "+/- 0"
+          },
+          {
+            "name": "transform_link/link/external",
+            "value": 0.01,
+            "unit": "us",
+            "range": "+/- 0"
+          },
+          {
+            "name": "transform_link/link/index_collapse",
+            "value": 0.17,
+            "unit": "us",
+            "range": "+/- 0"
+          },
+          {
+            "name": "transform_link/link/parent_traversal",
+            "value": 0.26,
+            "unit": "us",
+            "range": "+/- 0.01"
+          },
+          {
+            "name": "transform_link/link/relative_md",
+            "value": 0.16,
+            "unit": "us",
+            "range": "+/- 0.01"
+          },
+          {
+            "name": "transform_link/link/relative_md_path",
+            "value": 0.18,
+            "unit": "us",
+            "range": "+/- 0"
+          },
+          {
+            "name": "transform_wikilinks/wikilinks/2_links",
+            "value": 0.55,
+            "unit": "us",
+            "range": "+/- 0"
+          },
+          {
+            "name": "transform_wikilinks/wikilinks/50_links",
+            "value": 16.92,
+            "unit": "us",
+            "range": "+/- 0.17"
+          }
+        ],
+        "version": "0.8.0"
       }
     ]
   }
