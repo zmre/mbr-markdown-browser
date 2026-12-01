@@ -71,7 +71,7 @@ http = "1"
 # `Range` parsing for files served through a vault (mbr-server's vault_body),
 # identical to what tower-http's ServeFile accepts. Already in the tree at this
 # version via tower-http, so naming it adds no crate.
-http-range-header = "0.4"
+http-range-header = "1.1"
 # Image processing with minimal features (only needed formats)
 image = { version = "0.25.8", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 itertools = "0.15.0"

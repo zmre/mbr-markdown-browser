@@ -2263,6 +2263,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9171a2ea8a68358193d15dd5d70c1c10a2afc3e7e4c5bc92bc9f025cebd7359c"
 
 [[package]]
+name = "http-range-header"
+version = "1.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b9da4ef94fe6551507165b22e3685e13c3bb5fbcabb64d38615c80b44c85d2be"
+
+[[package]]
 name = "httparse"
 version = "1.10.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3205,7 +3211,7 @@ dependencies = [
  "axum",
  "futures",
  "futures-util",
- "http-range-header",
+ "http-range-header 1.1.0",
  "itertools 0.15.0",
  "jiff",
  "mbr-core",
@@ -5893,7 +5899,7 @@ dependencies = [
  "http",
  "http-body",
  "http-body-util",
- "http-range-header",
+ "http-range-header 0.4.2",
  "httpdate",
  "mime",
  "mime_guess",
