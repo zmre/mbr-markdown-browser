@@ -454,17 +454,19 @@ fn a_placeholder_note_is_listed_answers_downloading_and_is_requested() {
     let dir = vault();
     std::fs::write(dir.path().join(".cloud.md.icloud"), "plist").unwrap();
     let (app, coordinator) = open_coordinated(dir.path());
-    block_on(app.wait_until_ready()).unwrap();
+    let report = block_on(app.wait_until_ready()).unwrap();
     assert_eq!(site_urls(&app), vec!["/cloud/", "/note/"]);
+    // Among the newest notes, so already asked for once the index is ready.
+    assert_eq!(report.recent_downloads_requested, 1, "{report:?}");
 
     let page = navigate(&app, "/cloud/");
     assert_eq!(page.status, 503);
     assert_eq!(page.header("retry-after"), Some("2"));
     assert!(page.text().contains("Downloading"));
     let downloads = coordinator.downloads.lock().unwrap().clone();
-    assert_eq!(downloads.len(), 1, "{downloads:?}");
+    assert_eq!(downloads.len(), 2, "prefetch, then the page: {downloads:?}");
     assert!(
-        downloads[0].ends_with("/cloud.md"),
+        downloads.iter().all(|d| d.ends_with("/cloud.md")),
         "the real name: {downloads:?}"
     );
 }
@@ -1211,4 +1213,109 @@ fn a_config_read_is_not_an_error_when_the_file_is_not_downloaded() {
         LoadedConfig::read_through(&vault, dir.path()),
         ConfigRead::NotDownloaded
     ));
+}
+
+// ---- recent notes downloaded ahead of time -----------------------------------
+
+/// An app over `vault` (no disk), as `open` builds one.
+fn open_mem(vault: &Arc<mbr_core::vault::MemVault>, prefetch: u32) -> Arc<MbrApp> {
+    let root = vault.root().to_path_buf();
+    let mut config = Config::default();
+    apply_mobile_overrides(&mut config, &root);
+    config.mobile.prefetch_recent_notes = prefetch;
+    MbrApp::start(
+        root,
+        LoadedConfig {
+            config,
+            error: None,
+        },
+        Arc::clone(vault) as Arc<dyn Vault>,
+        None,
+        None,
+        None,
+        Instant::now(),
+    )
+    .expect("open vault")
+}
+
+/// Notes edited on another device: the newest is in the cloud, as is an old
+/// one that is not among the newest two.
+fn recent_vault() -> Arc<mbr_core::vault::MemVault> {
+    let vault = Arc::new(
+        mbr_core::vault::MemVault::new()
+            .with_file("edited.md", "---\ntitle: Edited Elsewhere\n---\nKumquat.\n")
+            .with_file("read.md", "# Read\n")
+            .with_file("old.md", "# Old\n")
+            .with_file("older.md", "# Older\n"),
+    );
+    let at = |secs| SystemTime::UNIX_EPOCH + Duration::from_secs(secs);
+    vault.set_modified("edited.md", at(500));
+    vault.set_modified("read.md", at(400));
+    vault.set_modified("old.md", at(100));
+    vault.set_modified("older.md", at(50));
+    for path in ["edited.md", "old.md", "older.md"] {
+        vault.set_availability(path, mbr_core::vault::Availability::NotDownloaded);
+    }
+    vault.hold_downloads(true);
+    vault
+}
+
+fn requested(vault: &mbr_core::vault::MemVault) -> Vec<String> {
+    vault
+        .download_requests()
+        .iter()
+        .map(ToString::to_string)
+        .collect()
+}
+
+fn search_finds(app: &MbrApp, query: &str, url_path: &str) -> bool {
+    let response = request(
+        app,
+        "POST",
+        "/.mbr/search",
+        vec![MobileHeader::new("Content-Type", "application/json")],
+        format!(r#"{{"q":"{query}","scope":"all"}}"#).as_bytes(),
+    );
+    let json: serde_json::Value = serde_json::from_slice(&response.body).unwrap();
+    json["results"]
+        .as_array()
+        .is_some_and(|r| r.iter().any(|r| r["url_path"].as_str() == Some(url_path)))
+}
+
+/// The iOS report: a note edited on the desktop reached the phone dataless,
+/// so content search skipped it until the reader happened to open it. The
+/// newest notes are requested after indexing and on every refresh until they
+/// arrive; older ones never are.
+#[test]
+fn the_newest_notes_still_in_the_cloud_are_requested_until_they_arrive() {
+    let vault = recent_vault();
+    let app = open_mem(&vault, 2);
+    let report = block_on(app.wait_until_ready()).unwrap();
+    assert_eq!(report.recent_downloads_requested, 1, "{report:?}");
+    assert_eq!(requested(&vault), ["edited.md"]);
+    assert!(!search_finds(&app, "kumquat", "/edited/"));
+
+    // Still in the cloud: asked for again, and only it.
+    let pending = refresh(&app);
+    assert_eq!(pending.recent_downloads_requested, 1, "{pending:?}");
+    assert_eq!(requested(&vault), ["edited.md", "edited.md"]);
+
+    // The provider delivers it: the refresh indexes it, and asks no more.
+    vault.set_availability("edited.md", mbr_core::vault::Availability::Local);
+    let arrived = refresh(&app);
+    assert_eq!(arrived.changed, 1, "{arrived:?}");
+    assert_eq!(arrived.recent_downloads_requested, 0, "{arrived:?}");
+    assert!(search_finds(&app, "kumquat", "/edited/"));
+    assert_eq!(refresh(&app).recent_downloads_requested, 0);
+    assert_eq!(requested(&vault).len(), 2, "old notes are never requested");
+}
+
+#[test]
+fn prefetching_recent_notes_can_be_turned_off() {
+    let vault = recent_vault();
+    let app = open_mem(&vault, 0);
+    let report = block_on(app.wait_until_ready()).unwrap();
+    assert_eq!(report.recent_downloads_requested, 0, "{report:?}");
+    assert_eq!(refresh(&app).recent_downloads_requested, 0);
+    assert!(requested(&vault).is_empty());
 }

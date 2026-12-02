@@ -984,6 +984,31 @@ that key of the file's table and leaves the others. For one `mbr --pdf` run,
 `--pdf-portrait` and `--no-pdf-page-numbers` turn off a file's
 `orientation = "landscape"` or `page_numbers = true`.
 
+### Mobile Settings
+
+The `[mobile]` table holds settings only the [iOS app](../modes/ios.md) reads;
+the server, GUI and static builds ignore it.
+
+| Option | Type | Default | Meaning |
+|--------|------|---------|---------|
+| `prefetch_recent_notes` | integer ≥ 0 | `10` | How many of the vault's most recently modified notes the app keeps downloaded. When the vault opens and on every refresh, the newest N notes of the **whole** vault are looked at, and those still in the cloud (an iCloud Drive note edited on another device is on the phone as a name only) are requested; the app refreshes until they arrive, and content search finds them from then on. Older notes are never requested this way. `0` turns it off |
+
+```toml
+# .mbr/config.toml
+[mobile]
+prefetch_recent_notes = 25
+```
+
+Each refresh also logs the newest notes as the device sees them, one INFO
+event starting `Recent notes:` with each note's modified time, whether it is
+downloaded, and its path (N of them, or 10 when prefetching is off). Comparing
+it with the desktop shows whether an edit has reached the device at all.
+
+An unknown key in the table is a configuration error (on iOS: the vault opens
+with the defaults and shows **Configuration ignored**).
+
+**Environment variables:** `MBR_MOBILE__PREFETCH_RECENT_NOTES=25`.
+
 ### Review Settings
 
 Every block-level element on a served page carries
