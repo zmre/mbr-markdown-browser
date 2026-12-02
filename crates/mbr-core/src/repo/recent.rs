@@ -105,7 +105,7 @@ mod tests {
     fn names(notes: &[RecentNote]) -> Vec<String> {
         notes
             .iter()
-            .map(|n| n.raw_path.display().to_string())
+            .map(|n| crate::url_path::path_to_url(&n.raw_path))
             .collect()
     }
 
