@@ -74,8 +74,14 @@ struct VaultListView: View {
                 }
             }
         }
+        // Which app this is: the icon and name sit in the bar, inline, so the
+        // list starts higher than under a large title.
         .navigationTitle("MBR")
+        .navigationBarTitleDisplayMode(.inline)
         .toolbar {
+            ToolbarItem(placement: .principal) {
+                AppTitle(name: "MBR")
+            }
             ToolbarItem(placement: .topBarLeading) {
                 Button("Settings", systemImage: "gear") { self.model.showSettings = true }
             }
@@ -113,5 +119,42 @@ struct VaultListView: View {
     private func beginRename(_ vault: Vault) {
         self.newName = vault.name
         self.renaming = vault
+    }
+}
+
+/// The home screen's title: the app's icon beside its name.
+///
+/// The icon is `AppTitleIcon`, a 40 pt image set exported from AppIcon.icon
+/// (the app icon itself cannot be loaded by name). After changing the icon,
+/// re-export it with Icon Composer's ictool, for each of 40, 80 and 120 px:
+///
+///     ".../Icon Composer.app/Contents/Executables/ictool" MBRMobile/AppIcon.icon \
+///         --export-image --output-file <png> --platform iOS --rendition Default \
+///         --width <px> --height <px> --scale 1
+struct AppTitle: View {
+    let name: String
+    /// Follows Dynamic Type with the name, up to what fits in the bar.
+    @ScaledMetric(relativeTo: .headline) private var iconSize: CGFloat = 26
+
+    var body: some View {
+        HStack(spacing: 8) {
+            let side = min(self.iconSize, 36)
+            Image("AppTitleIcon")
+                .resizable()
+                .interpolation(.high)
+                .scaledToFit()
+                .frame(width: side, height: side)
+                .accessibilityHidden(true)
+            Text(self.name)
+                .font(.headline)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isHeader)
+        // The bar caps how far the name grows: a long press shows it large.
+        .accessibilityShowsLargeContentViewer {
+            Text(self.name)
+        }
     }
 }
