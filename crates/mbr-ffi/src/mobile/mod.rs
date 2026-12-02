@@ -31,6 +31,9 @@
 //!   inside this `MbrApp` (same vault, cache, identity and coordinator; the
 //!   index carried over unless the scan configuration changed), and asset
 //!   overrides need nothing but the page reload.
+//! - **Recent notes**: after the initial indexing and every refresh, the
+//!   newest `[mobile] prefetch_recent_notes` notes still in the cloud are
+//!   requested and the newest notes are logged (`Recent notes:`; [`recent`]).
 //!
 //! Everything compiles on every platform with the `mobile` feature; the
 //! UniFFI exports and the dataless-file handling are Apple-only.
@@ -40,6 +43,7 @@ mod coordinator;
 mod index_cache;
 mod iopolicy;
 mod mbr_dir;
+mod recent;
 mod runtime;
 mod single_file;
 pub(crate) mod transport;
@@ -149,6 +153,12 @@ pub struct RefreshSummary {
     /// When non-zero, refresh again in a few seconds: once listed, their
     /// files arrive as `added`.
     pub folders_not_downloaded: u32,
+    /// Notes among the vault's newest `[mobile] prefetch_recent_notes` (by
+    /// modification time, counted over all notes) that are still in the
+    /// cloud, whose download this refresh asked for (again: each refresh
+    /// asks until they arrive). When non-zero, refresh again in a few seconds: each
+    /// arrival shows up as `changed`, and content search then finds it.
+    pub recent_downloads_requested: u32,
 }
 
 impl RefreshSummary {
@@ -195,6 +205,11 @@ pub struct OpenReport {
     /// [`RefreshSummary::folders_not_downloaded`]). When non-zero,
     /// [`MbrApp::refresh`] a few seconds later indexes what has arrived.
     pub folders_not_downloaded: u32,
+    /// Recent notes still in the cloud whose download was requested once the
+    /// index was ready (see [`RefreshSummary::recent_downloads_requested`]).
+    /// When non-zero, [`MbrApp::refresh`] a few seconds later picks up what
+    /// has arrived.
+    pub recent_downloads_requested: u32,
 }
 
 /// An open vault. See the [module docs](self).
@@ -537,6 +552,10 @@ impl MbrApp {
             }
             let served = current(&slot);
             summary.config_error = served.config_error.clone();
+            summary.recent_downloads_requested = recent::prefetch_recent_notes(
+                served.server.repo(),
+                served.config.mobile.prefetch_recent_notes,
+            );
             if save {
                 save_snapshot(&served.server, cache.as_ref()).await;
             }
@@ -591,6 +610,7 @@ impl MbrApp {
             started,
             config_error: served.config_error.clone(),
             mbr_downloads_requested,
+            prefetch_recent_notes: served.config.mobile.prefetch_recent_notes,
         };
         let (ready_tx, ready) = tokio::sync::watch::channel(None);
         let index_lock = Arc::new(tokio::sync::Mutex::new(()));
@@ -639,6 +659,8 @@ struct AtOpen {
     started: Instant,
     config_error: Option<String>,
     mbr_downloads_requested: u32,
+    /// `[mobile] prefetch_recent_notes`.
+    prefetch_recent_notes: u32,
 }
 
 /// Scan or restore, the stat-diff after a restore, then the snapshot save.
@@ -654,6 +676,7 @@ async fn initial_indexing(
         started,
         config_error,
         mbr_downloads_requested,
+        prefetch_recent_notes,
     } = at_open;
     let restored = server.restored_files();
     let repo = Arc::clone(server.repo());
@@ -681,7 +704,9 @@ async fn initial_indexing(
     }
     let folders_not_downloaded =
         u32::try_from(repo.not_downloaded_folder_count()).unwrap_or(u32::MAX);
+    let recent_downloads_requested = recent::prefetch_recent_notes(&repo, prefetch_recent_notes);
     let report = OpenReport {
+        recent_downloads_requested,
         folders_not_downloaded,
         from_cache: restored.is_some(),
         restored_files: restored.unwrap_or(0) as u64,

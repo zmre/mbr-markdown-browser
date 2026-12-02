@@ -132,6 +132,13 @@ something opens them. MBR handles this:
   you are back online.
 - **A folder that has never been opened on this device** may list only some of
   its files at first. MBR asks for the rest, and refreshes until they arrive.
+- **Your most recently changed notes are downloaded ahead of time.** When the
+  vault opens and on every refresh, MBR looks at the 10 most recently modified
+  notes in the whole vault and asks for any of them that are not on the device
+  yet, then refreshes until they arrive. A note you just edited on your Mac is
+  therefore searchable on the phone without opening it first. Set the count
+  with `prefetch_recent_notes` in the `[mobile]` table of `.mbr/config.toml`
+  (`0` turns it off; see [Mobile Settings](../reference/configuration.md#mobile-settings)).
 - **Search** skips notes that are not downloaded, and says how many it skipped.
 
 ![The Downloading page](../images/screens/ios/ios-downloading.png)
@@ -175,6 +182,7 @@ off.
 | Problem | Try |
 |---------|-----|
 | A folder looks empty or half empty | Wait for the refresh, or open the folder once in the Files app; keep it downloaded for offline use |
+| A note edited on another device is missing or out of date | Refresh. The app log lists the newest notes as the device sees them (`Recent notes:`, with times and whether each is downloaded); a note missing there has not reached the device's iCloud copy yet |
 | "Downloading…" never finishes | Check you are online and signed in to the provider; open the file in the Files app |
 | "Configuration ignored" | The notice gives the parse error; fix `.mbr/config.toml` and choose Refresh |
 | An edit was refused | The note changed elsewhere; reload and make the edit again |

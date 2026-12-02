@@ -866,6 +866,15 @@ pub struct Config {
     /// splits on `__`). See [`crate::pdf_config`].
     #[serde(default)]
     pub pdf: PdfConfig,
+    /// Settings only the iOS app reads: the `[mobile]` table
+    /// (`prefetch_recent_notes`). The desktop server, GUI and static builds
+    /// ignore it. Typed with `deny_unknown_fields`, so a typo fails at
+    /// startup (on iOS: the vault opens with the defaults and says why).
+    ///
+    /// Environment: `MBR_MOBILE__PREFETCH_RECENT_NOTES=20` (figment splits on
+    /// `__`). See [`MobileConfig`].
+    #[serde(default)]
+    pub mobile: MobileConfig,
     /// What a render does with HTML written in a note: `passthrough` (the
     /// default: verbatim), `sanitize` (allowed formatting kept, scripts,
     /// handlers and script URLs removed) or `escape` (shown as text). See
@@ -949,6 +958,31 @@ pub struct Config {
     /// the field (or `ServerConfig::template_output_max_bytes`) directly.
     #[serde(skip, default = "default_template_output_max_bytes")]
     pub template_output_max_bytes: usize,
+}
+
+/// The `[mobile]` table: settings only the iOS app reads.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct MobileConfig {
+    /// How many of the vault's most recently modified notes the app asks the
+    /// file provider (iCloud Drive) to download, after the vault opens and on
+    /// every refresh. Notes edited on another device arrive on the phone as
+    /// names only, so content search cannot find them until they download.
+    /// Counted over **all** notes, downloaded or not: only those among the
+    /// newest N that are still in the cloud are requested. `0` turns it off.
+    /// Default: [`DEFAULT_PREFETCH_RECENT_NOTES`] (10).
+    pub prefetch_recent_notes: u32,
+}
+
+/// [`MobileConfig::prefetch_recent_notes`]'s default.
+pub const DEFAULT_PREFETCH_RECENT_NOTES: u32 = 10;
+
+impl Default for MobileConfig {
+    fn default() -> Self {
+        Self {
+            prefetch_recent_notes: DEFAULT_PREFETCH_RECENT_NOTES,
+        }
+    }
 }
 
 impl std::fmt::Display for IpArray {
@@ -1052,6 +1086,7 @@ impl Default for Config {
             slides: SlideSettings::default(),
             calendar: CalendarConfig::default(),
             pdf: PdfConfig::default(),
+            mobile: MobileConfig::default(),
             raw_html: crate::raw_html::RawHtmlPolicy::Passthrough,
             content_security_policy: crate::csp::ContentSecurityPolicy::default(),
             tasks_ignore_globs: Vec::new(), // Opt-in: index every file's tasks by default
@@ -4047,6 +4082,32 @@ mod tests {
         let config = Config::read(repo.path()).expect("env must load");
         assert!(!config.calendar.enabled);
         assert!(!config.calendar.agenda_chips, "the file's other keys stay");
+    }
+
+    #[test]
+    fn test_config_read_mobile_table_defaults_file_and_env() {
+        let _guard = env_lock();
+        let repo = repo_with_mbr_dir(Some("theme = \"amber\"\n"));
+        let config = Config::read(repo.path()).expect("no [mobile] table must load");
+        assert_eq!(
+            config.mobile.prefetch_recent_notes,
+            DEFAULT_PREFETCH_RECENT_NOTES
+        );
+
+        let repo = repo_with_mbr_dir(Some("[mobile]\nprefetch_recent_notes = 0\n"));
+        let config = Config::read(repo.path()).expect("a [mobile] table must load");
+        assert_eq!(config.mobile.prefetch_recent_notes, 0);
+
+        let _env = EnvVars::set(&[("MBR_MOBILE__PREFETCH_RECENT_NOTES", "25")]);
+        let config = Config::read(repo.path()).expect("env must load");
+        assert_eq!(config.mobile.prefetch_recent_notes, 25);
+    }
+
+    #[test]
+    fn test_config_read_rejects_an_unknown_mobile_key() {
+        let _guard = env_lock();
+        let repo = repo_with_mbr_dir(Some("[mobile]\nprefetch = 3\n"));
+        assert!(Config::read(repo.path()).is_err());
     }
 
     /// A `.mbr/config.toml` written before this option existed must still load.

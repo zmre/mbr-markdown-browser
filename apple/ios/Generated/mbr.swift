@@ -1649,6 +1649,13 @@ public struct OpenReport: Equatable, Hashable {
      * [`MbrApp::refresh`] a few seconds later indexes what has arrived.
      */
     public var foldersNotDownloaded: UInt32
+    /**
+     * Recent notes still in the cloud whose download was requested once the
+     * index was ready (see [`RefreshSummary::recent_downloads_requested`]).
+     * When non-zero, [`MbrApp::refresh`] a few seconds later picks up what
+     * has arrived.
+     */
+    public var recentDownloadsRequested: UInt32
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
@@ -1689,7 +1696,13 @@ public struct OpenReport: Equatable, Hashable {
          * fetched their contents yet, whose download was requested (see
          * [`RefreshSummary::folders_not_downloaded`]). When non-zero,
          * [`MbrApp::refresh`] a few seconds later indexes what has arrived.
-         */foldersNotDownloaded: UInt32) {
+         */foldersNotDownloaded: UInt32, 
+        /**
+         * Recent notes still in the cloud whose download was requested once the
+         * index was ready (see [`RefreshSummary::recent_downloads_requested`]).
+         * When non-zero, [`MbrApp::refresh`] a few seconds later picks up what
+         * has arrived.
+         */recentDownloadsRequested: UInt32) {
         self.fromCache = fromCache
         self.restoredFiles = restoredFiles
         self.indexedFiles = indexedFiles
@@ -1699,6 +1712,7 @@ public struct OpenReport: Equatable, Hashable {
         self.configError = configError
         self.mbrDownloadsRequested = mbrDownloadsRequested
         self.foldersNotDownloaded = foldersNotDownloaded
+        self.recentDownloadsRequested = recentDownloadsRequested
     }
 
     
@@ -1725,7 +1739,8 @@ public struct FfiConverterTypeOpenReport: FfiConverterRustBuffer {
                 refresh: FfiConverterTypeRefreshSummary.read(from: &buf), 
                 configError: FfiConverterOptionString.read(from: &buf), 
                 mbrDownloadsRequested: FfiConverterUInt32.read(from: &buf), 
-                foldersNotDownloaded: FfiConverterUInt32.read(from: &buf)
+                foldersNotDownloaded: FfiConverterUInt32.read(from: &buf), 
+                recentDownloadsRequested: FfiConverterUInt32.read(from: &buf)
         )
     }
 
@@ -1739,6 +1754,7 @@ public struct FfiConverterTypeOpenReport: FfiConverterRustBuffer {
         FfiConverterOptionString.write(value.configError, into: &buf)
         FfiConverterUInt32.write(value.mbrDownloadsRequested, into: &buf)
         FfiConverterUInt32.write(value.foldersNotDownloaded, into: &buf)
+        FfiConverterUInt32.write(value.recentDownloadsRequested, into: &buf)
     }
 }
 
@@ -1990,6 +2006,14 @@ public struct RefreshSummary: Equatable, Hashable {
      * files arrive as `added`.
      */
     public var foldersNotDownloaded: UInt32
+    /**
+     * Notes among the vault's newest `[mobile] prefetch_recent_notes` (by
+     * modification time, counted over all notes) that are still in the
+     * cloud, whose download this refresh asked for (again: each refresh
+     * asks until they arrive). When non-zero, refresh again in a few seconds: each
+     * arrival shows up as `changed`, and content search then finds it.
+     */
+    public var recentDownloadsRequested: UInt32
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
@@ -2047,7 +2071,14 @@ public struct RefreshSummary: Equatable, Hashable {
          * their notes are not indexed; their download was requested again.
          * When non-zero, refresh again in a few seconds: once listed, their
          * files arrive as `added`.
-         */foldersNotDownloaded: UInt32) {
+         */foldersNotDownloaded: UInt32, 
+        /**
+         * Notes among the vault's newest `[mobile] prefetch_recent_notes` (by
+         * modification time, counted over all notes) that are still in the
+         * cloud, whose download this refresh asked for (again: each refresh
+         * asks until they arrive). When non-zero, refresh again in a few seconds: each
+         * arrival shows up as `changed`, and content search then finds it.
+         */recentDownloadsRequested: UInt32) {
         self.added = added
         self.changed = changed
         self.removed = removed
@@ -2060,6 +2091,7 @@ public struct RefreshSummary: Equatable, Hashable {
         self.configError = configError
         self.mbrDownloadsRequested = mbrDownloadsRequested
         self.foldersNotDownloaded = foldersNotDownloaded
+        self.recentDownloadsRequested = recentDownloadsRequested
     }
 
     
@@ -2089,7 +2121,8 @@ public struct FfiConverterTypeRefreshSummary: FfiConverterRustBuffer {
                 assetsChanged: FfiConverterBool.read(from: &buf), 
                 configError: FfiConverterOptionString.read(from: &buf), 
                 mbrDownloadsRequested: FfiConverterUInt32.read(from: &buf), 
-                foldersNotDownloaded: FfiConverterUInt32.read(from: &buf)
+                foldersNotDownloaded: FfiConverterUInt32.read(from: &buf), 
+                recentDownloadsRequested: FfiConverterUInt32.read(from: &buf)
         )
     }
 
@@ -2106,6 +2139,7 @@ public struct FfiConverterTypeRefreshSummary: FfiConverterRustBuffer {
         FfiConverterOptionString.write(value.configError, into: &buf)
         FfiConverterUInt32.write(value.mbrDownloadsRequested, into: &buf)
         FfiConverterUInt32.write(value.foldersNotDownloaded, into: &buf)
+        FfiConverterUInt32.write(value.recentDownloadsRequested, into: &buf)
     }
 }
 

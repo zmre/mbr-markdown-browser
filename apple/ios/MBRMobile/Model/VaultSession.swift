@@ -154,7 +154,8 @@ final class VaultSession {
                     + "diff=+\(report.refresh.added)/~\(report.refresh.changed)/-\(report.refresh.removed) "
                     + "cache=\(app.indexCachePath() ?? "none") "
                     + "mbrDownloads=\(report.mbrDownloadsRequested) "
-                    + "foldersNotDownloaded=\(report.foldersNotDownloaded)")
+                    + "foldersNotDownloaded=\(report.foldersNotDownloaded) "
+                    + "recentDownloads=\(report.recentDownloadsRequested)")
                 self?.report = report
                 // A restored index is answered at once and then corrected by
                 // a stat-diff that can take seconds (iCloud listings): the
@@ -163,7 +164,7 @@ final class VaultSession {
                 if report.fromCache {
                     await self?.apply(report.refresh, reason: "initial indexing")
                 }
-                if report.mbrDownloadsRequested > 0 || report.foldersNotDownloaded > 0 {
+                if report.downloadsOutstanding {
                     self?.followDownloads()
                 }
             } catch {
@@ -311,7 +312,7 @@ extension VaultSession {
             let summary = try await app.refresh()
             self.lastRefresh = summary
             await self.apply(summary, reason: reason, always: always)
-            if summary.mbrDownloadsRequested > 0 || summary.foldersNotDownloaded > 0 {
+            if summary.downloadsOutstanding {
                 self.followDownloads()
             }
         } catch {
@@ -341,7 +342,8 @@ extension VaultSession {
             + ".mbr: config=\(summary.configReloaded) templates=\(summary.templatesReloaded) "
             + "assets=\(summary.assetsChanged) configError=\(summary.configError ?? "none") "
             + "downloads=\(summary.mbrDownloadsRequested) "
-            + "foldersNotDownloaded=\(summary.foldersNotDownloaded); "
+            + "foldersNotDownloaded=\(summary.foldersNotDownloaded) "
+            + "recentDownloads=\(summary.recentDownloadsRequested); "
             + "shown=\(shown ?? "-")")
         if pageChanged || navigationChanged || mbrChanged || always {
             let why = pageChanged ? "page changed"
@@ -426,7 +428,23 @@ extension VaultSession {
     }
 }
 
-// MARK: Downloads: .mbr/ files and folder listings
+// MARK: Downloads: .mbr/ files, folder listings and recent notes
+
+extension RefreshSummary {
+    /// Rust asked for something still in the cloud: `.mbr/` files, folder
+    /// listings, or recent notes (`[mobile] prefetch_recent_notes`). Refresh
+    /// again until none is outstanding.
+    var downloadsOutstanding: Bool {
+        mbrDownloadsRequested > 0 || foldersNotDownloaded > 0 || recentDownloadsRequested > 0
+    }
+}
+
+extension OpenReport {
+    /// As `RefreshSummary.downloadsOutstanding`, for what the open asked for.
+    var downloadsOutstanding: Bool {
+        mbrDownloadsRequested > 0 || foldersNotDownloaded > 0 || recentDownloadsRequested > 0
+    }
+}
 
 extension VaultSession {
     /// Starts `refreshUntilDownloaded` unless it is already running. Called
@@ -462,11 +480,12 @@ extension VaultSession {
                 return // the session closed
             }
             await self.refresh(reason: "downloads")
-            if let summary = lastRefresh, summary.mbrDownloadsRequested == 0, summary.foldersNotDownloaded == 0 {
+            if let summary = lastRefresh, !summary.downloadsOutstanding {
                 return
             }
         }
-        Log.info("refresh: .mbr/ files or folders still not downloaded; leaving them to the next refresh")
+        Log.info("refresh: .mbr/ files, folders or recent notes still not downloaded; "
+            + "leaving them to the next refresh")
     }
 
     private static let downloadRefreshDelays: [Double] = [3, 6, 12, 30, 60]

@@ -20,7 +20,9 @@ use crate::tag_index::{TagIndex, TaggedPage};
 use crate::vault::{Entry, LocalVault, MountPolicy, Vault, VaultError, VaultPath};
 use crate::wikilink_index::WikilinkIndex;
 
+mod recent;
 mod snapshot;
+pub use recent::{RecentNote, newest_notes, prefetch_candidates};
 pub use snapshot::{FileStamp, RepoDiff, RepoSnapshot, SNAPSHOT_FORMAT, SnapshotError};
 
 #[derive(Clone, Serialize)]

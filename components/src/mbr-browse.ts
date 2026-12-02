@@ -11,6 +11,7 @@ import { CALENDAR_SECTION_CSS, calendarSectionModel, renderCalendarSection } fro
 import { calendarOverlayAvailable, folderNodeFiles, openCalendarOverlay } from './calendar/open-overlay.js'
 import { todayKey } from './calendar/note-date.js'
 import { periodicIndexOf } from './calendar/periodic.js'
+import { type RecentView, blendRecent, parseRecentViews, recordView } from './recent-files.js'
 import {
   type MarkdownFile,
   type SortField,
@@ -48,7 +49,6 @@ interface Selection {
 const RECENT_KEY = 'mbr_recent_files';
 const SHORTCUTS_KEY = 'mbr_shortcuts';
 const MAX_RECENT = 30;
-const RECENT_VIEWED_LIMIT = 15;
 
 /** Section key used for the middle pane's pagination state. */
 const MIDDLE_PANE_KEY = 'middle-pane';
@@ -298,21 +298,14 @@ export class MbrBrowseElement extends LitElement implements MbrOverlay {
   // localStorage Helpers
   // ========================================
 
-  private _getRecentViewed(): string[] {
+  private _getRecentViewed(): RecentView[] {
     try {
       const stored = localStorage.getItem(RECENT_KEY);
       if (!stored) return [];
-      const parsed: unknown = JSON.parse(stored);
-      if (!Array.isArray(parsed)) return [];
-      // Older builds stored the raw (percent-encoded) pathname. Decode on read
-      // so those entries still resolve against site.json's decoded url_paths;
-      // the next `_addToRecent` write persists the canonical form.
-      const decoded = parsed
-        .filter((p): p is string => typeof p === 'string')
-        .map(safeDecodePath);
-      // Decoding can collapse an encoded and a decoded entry into one; keep the
-      // most recent (first) occurrence.
-      return [...new Set(decoded)];
+      // Older builds stored the raw (percent-encoded) pathname, and before that
+      // URLs without view times; `parseRecentViews` reads both. The next
+      // `_addToRecent` write persists the canonical, timed form.
+      return parseRecentViews(JSON.parse(stored), safeDecodePath);
     } catch {
       return [];
     }
@@ -320,9 +313,8 @@ export class MbrBrowseElement extends LitElement implements MbrOverlay {
 
   private _addToRecent(urlPath: string) {
     try {
-      const recent = this._getRecentViewed().filter(p => p !== urlPath);
-      recent.unshift(urlPath);
-      localStorage.setItem(RECENT_KEY, JSON.stringify(recent.slice(0, MAX_RECENT)));
+      const recent = recordView(this._getRecentViewed(), urlPath, Date.now(), MAX_RECENT);
+      localStorage.setItem(RECENT_KEY, JSON.stringify(recent));
     } catch {
       // Ignore localStorage errors
     }
@@ -632,23 +624,11 @@ export class MbrBrowseElement extends LitElement implements MbrOverlay {
   }
 
   /**
-   * Get blended recent files from localStorage viewed + site.json modified.
+   * The Recent list: every note by `max(viewed on this device, modified)`,
+   * so a note just edited on another device ranks beside the notes read here.
    */
   private _getBlendedRecent(): MarkdownFile[] {
-    const viewedUrls = this._getRecentViewed();
-    const viewedFiles = viewedUrls
-      .map(url => this._allFiles.find(f => f.url_path === url))
-      .filter((f): f is MarkdownFile => f !== undefined)
-      .slice(0, RECENT_VIEWED_LIMIT);
-
-    const seenUrls = new Set(viewedFiles.map(f => f.url_path));
-
-    const modifiedRecent = [...this._allFiles]
-      .sort((a, b) => b.modified - a.modified)
-      .filter(f => !seenUrls.has(f.url_path))
-      .slice(0, RECENT_VIEWED_LIMIT);
-
-    return [...viewedFiles, ...modifiedRecent].slice(0, MAX_RECENT);
+    return blendRecent(this._allFiles, this._getRecentViewed(), MAX_RECENT);
   }
 
   // ========================================

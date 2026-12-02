@@ -524,9 +524,9 @@ describe('MbrBrowseElement with site data', () => {
     it('stores the decoded canonical path in the recent list', async () => {
       await mount([idea(), other()], '/My%20Notes/Idea/')
 
-      expect(JSON.parse(localStorage.getItem('mbr_recent_files') ?? '[]')).toEqual([
-        '/My Notes/Idea/',
-      ])
+      const stored = JSON.parse(localStorage.getItem('mbr_recent_files') ?? '[]')
+      expect(stored).toEqual([{ url: '/My Notes/Idea/', at: expect.any(Number) }])
+      expect(stored[0].at).toBeGreaterThan(0)
     })
 
     it('surfaces a visited percent-encoded page in Recent ahead of newer files', async () => {
@@ -539,12 +539,38 @@ describe('MbrBrowseElement with site data', () => {
     })
 
     it('recovers a previously stored percent-encoded entry', async () => {
+      localStorage.setItem(
+        'mbr_recent_files',
+        JSON.stringify([{ url: '/My%20Notes/Idea/', at: 20_000_000 }]),
+      )
+
+      const el = await mount([idea(), other()], '/')
+      await expandSection(el, 'Recent')
+
+      // Viewed at 20 000 s, after "other" was modified (9 000 s).
+      expect(texts(el, '.compact-file .compact-title')).toEqual(['Idea', 'other'])
+    })
+
+    it('reads the old untimed format, ranking those notes by modified time', async () => {
       localStorage.setItem('mbr_recent_files', JSON.stringify(['/My%20Notes/Idea/']))
 
       const el = await mount([idea(), other()], '/')
       await expandSection(el, 'Recent')
 
-      expect(texts(el, '.compact-file .compact-title')).toEqual(['Idea', 'other'])
+      expect(texts(el, '.compact-file .compact-title')).toEqual(['other', 'Idea'])
+    })
+
+    it('ranks a note modified after the last view here above it', async () => {
+      localStorage.setItem(
+        'mbr_recent_files',
+        JSON.stringify([{ url: '/My Notes/Idea/', at: 5_000_000 }]),
+      )
+
+      const el = await mount([idea(), other()], '/')
+      await expandSection(el, 'Recent')
+
+      // "other" was modified at 9 000 s, after Idea's view at 5 000 s.
+      expect(texts(el, '.compact-file .compact-title')).toEqual(['other', 'Idea'])
     })
 
     it('marks the current page card as current', async () => {

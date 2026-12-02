@@ -56,7 +56,7 @@ Press **`-`** (minus key) to open the file browser sidebar. This is a three-pane
 | **Calendar** | Today's and this week's, month's, quarter's and year's periodic notes, recent daily notes, and the [calendar](calendar/#the-calendar-overlay) (only when the repository has periodic notes) |
 | **Filter** | Quick text filter across all visible items |
 | **Shortcuts** | Files you've pinned for quick access |
-| **Recent** | Recently viewed files (persisted in localStorage) |
+| **Recent** | Notes viewed on this device or modified recently, newest first |
 | **Tags** | Hierarchical tag tree with file counts |
 | **Folders** | Directory structure mirroring your filesystem |
 
@@ -124,7 +124,15 @@ Navigate your markdown repository:
 
 ## Recent Files
 
-mbr tracks recently viewed files (stored in browser localStorage), providing quick access to your working set.
+The Recent section is one list of your working set, newest first. Each note
+counts from whichever is later: the last time you opened it on this device
+(kept in the browser's localStorage) or its modified time. A note you just
+edited somewhere else, such as on another computer syncing the same folder,
+therefore sits at the top beside the notes you have been reading here. The list
+holds up to 30 notes.
+
+Views recorded by older versions of mbr carry no time; those notes rank by their
+modified time until you open them again.
 
 ## Breadcrumbs and Next/Previous
 
