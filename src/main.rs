@@ -276,6 +276,13 @@ async fn run(args: cli::Args) -> Result<ExitCode, MbrError> {
     #[cfg(feature = "gui")]
     let needs_picker = is_gui_mode && needs_folder_picker(&args.path);
 
+    // Windows without the WebView2 Runtime cannot show a window: say what to
+    // install (main shows it in a dialog) before a picker or a server starts.
+    #[cfg(feature = "gui")]
+    if is_gui_mode {
+        browser::require_webview_runtime()?;
+    }
+
     // macOS: a picker-eligible launch might really be Finder asking to open a
     // specific file ("Open With → MBR", or a plain double-click once MBR.app
     // is the default handler). That only reaches this process as a

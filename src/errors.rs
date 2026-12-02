@@ -19,6 +19,14 @@ fn in_data_folder(dir: Option<&std::path::Path>) -> String {
         .unwrap_or_default()
 }
 
+/// What to tell someone whose Windows has no WebView2 Runtime: the GUI's
+/// startup dialog and `mbr --pdf`'s refusal both say it.
+pub const WEBVIEW2_MISSING_MESSAGE: &str = "mbr needs the Microsoft Edge WebView2 Runtime, \
+     which is not installed on this computer. It comes with Windows 11 and current \
+     versions of Windows 10. Install the Evergreen runtime from \
+     https://developer.microsoft.com/microsoft-edge/webview2/ (or run the bootstrapper at \
+     https://go.microsoft.com/fwlink/p/?LinkId=2124703), then start mbr again.";
+
 /// Errors related to the browser/GUI window.
 #[cfg(feature = "gui")]
 #[derive(Debug, Error)]
@@ -34,6 +42,10 @@ pub enum BrowserError {
         #[source]
         source: wry::Error,
     },
+
+    /// Windows without the WebView2 Runtime: found before any window exists.
+    #[error("{}", WEBVIEW2_MISSING_MESSAGE)]
+    WebView2Missing,
 
     #[error("Failed to load icon")]
     IconLoadFailed(String),
@@ -92,6 +104,10 @@ pub enum PdfError {
     /// No display to run a webview on (Linux without X11/Wayland).
     #[error("{0}")]
     NoDisplay(String),
+
+    /// Windows without the WebView2 Runtime, which prints the PDF.
+    #[error("{}", WEBVIEW2_MISSING_MESSAGE)]
+    WebView2Missing,
 
     #[error("The folder for the PDF does not exist: {}", dir.display())]
     OutputDirMissing { dir: std::path::PathBuf },
@@ -162,15 +178,16 @@ pub enum PdfError {
 
 #[cfg(feature = "gui")]
 impl PdfError {
-    /// Refused before the export started — no backend, no display, an
-    /// output folder that is missing, not a folder or not writable, or a
-    /// server that would not start: the CLI's exit code 2 rather than 1.
+    /// Refused before the export started — no backend, no display, no
+    /// WebView2 Runtime, an output folder that is missing, not a folder or
+    /// not writable, or a server that would not start: the CLI's exit code 2 rather than 1.
     /// Everything from creating the export window on is a failure (1).
     pub fn is_refusal(&self) -> bool {
         matches!(
             self,
             PdfError::Unsupported { .. }
                 | PdfError::NoDisplay(_)
+                | PdfError::WebView2Missing
                 | PdfError::OutputDirMissing { .. }
                 | PdfError::OutputDirNotDirectory { .. }
                 | PdfError::OutputDirNotWritable { .. }
@@ -208,5 +225,26 @@ mod tests {
             )),
             _ => panic!("Expected MbrError::Browser, got {mbr_err:?}"),
         }
+    }
+
+    #[test]
+    fn a_missing_webview2_runtime_says_the_same_thing_everywhere() {
+        assert_eq!(
+            BrowserError::WebView2Missing.to_string(),
+            WEBVIEW2_MISSING_MESSAGE
+        );
+        assert_eq!(
+            PdfError::WebView2Missing.to_string(),
+            WEBVIEW2_MISSING_MESSAGE
+        );
+        assert!(
+            WEBVIEW2_MISSING_MESSAGE
+                .contains("https://developer.microsoft.com/microsoft-edge/webview2/")
+        );
+    }
+
+    #[test]
+    fn a_missing_webview2_runtime_refuses_a_pdf_export() {
+        assert!(PdfError::WebView2Missing.is_refusal());
     }
 }

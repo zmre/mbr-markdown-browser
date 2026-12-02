@@ -75,10 +75,15 @@ const LOCALE_NAME_MAX_LENGTH: usize = 85;
 /// windows at), so the shown export window is never on screen.
 const OFF_SCREEN: PhysicalPosition<i32> = PhysicalPosition::new(-32000, -32000);
 
-/// Nothing to check: WebView2 needs no display server, and a missing runtime
-/// is reported by the webview's own creation error.
+/// WebView2 needs no display server, only its runtime: refused (exit 2) when
+/// that is not installed, rather than failing at webview creation with an
+/// error that does not say what to install.
 pub fn preflight() -> Result<(), PdfError> {
-    Ok(())
+    if crate::webview_data::webview_runtime_available() {
+        Ok(())
+    } else {
+        Err(PdfError::WebView2Missing)
+    }
 }
 
 pub fn configure_cli_event_loop<T: 'static>(_event_loop: &mut EventLoop<T>) {}

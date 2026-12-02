@@ -392,6 +392,25 @@ jobs:
           Copy-Item target/release/mbr.exe staging/
           Copy-Item README.md staging/
           Copy-Item LICENSE staging/LICENSE.txt
+          # A `data` folder beside mbr.exe makes the copy portable: the
+          # webview's profile goes there (src/webview_data.rs). The README
+          # keeps the folder in the zip and says what it is for.
+          New-Item -ItemType Directory -Force -Path staging/data | Out-Null
+          $readme = @(
+            'This folder makes this copy of mbr portable.',
+            '',
+            'While it is here, mbr keeps its browser data (review notes, reading',
+            'position in videos, editor and panel preferences, caches) in this',
+            'folder instead of %LOCALAPPDATA%\mbr\WebView2, so it moves with the',
+            'mbr folder. If this folder cannot be written to, mbr uses the',
+            'per-user location instead.',
+            '',
+            'Delete this folder to use the per-user location.',
+            '',
+            'Your notes and their .mbr\config.toml stay in your notes folder',
+            'either way; nothing about them is stored here.'
+          )
+          [System.IO.File]::WriteAllText("$PWD/staging/data/README.txt", ($readme -join "`r`n") + "`r`n")
           Compress-Archive -Path staging/* -DestinationPath mbr-windows-${{ matrix.arch }}.zip -Force
           Get-ChildItem mbr-windows-${{ matrix.arch }}.zip
 
@@ -756,11 +775,15 @@ jobs:
 
           **Windows (portable):** unzip `mbr-windows-x86_64.zip` (or
           `mbr-windows-aarch64.zip`) and double-click `mbr.exe`; nothing is
-          installed. Unsigned too, so SmartScreen may warn the same way.
+          installed. Its `data` folder keeps mbr's browser data (review notes,
+          preferences) beside `mbr.exe`, so the folder can move between
+          machines; delete `data` to use `%LOCALAPPDATA%` instead. Unsigned
+          too, so SmartScreen may warn the same way.
 
           Both need no Visual C++ Redistributable (the C runtime is linked
           statically) and use the Microsoft Edge WebView2 runtime, preinstalled
-          on Windows 11 and current Windows 10. `mbr.exe` is a windowed program:
+          on Windows 11 and current Windows 10 (without it, mbr says so and
+          links the download). `mbr.exe` is a windowed program:
           run from a terminal it still prints its output there, but the prompt
           returns before it does — use `start /wait mbr …` (cmd) or
           `Start-Process -Wait mbr …` (PowerShell) to wait for it and read its
