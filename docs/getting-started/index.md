@@ -229,12 +229,19 @@ prompt) shows no pages and starts nothing.
 
 The **portable** alternative is the zip (`mbr-windows-x86_64.zip`,
 `mbr-windows-aarch64.zip`): unzip it anywhere and double-click `mbr.exe`.
-Nothing is installed; SmartScreen may warn about it the same way.
+Nothing is installed; SmartScreen may warn about it the same way. The zip has a
+`data` folder beside `mbr.exe`, where mbr keeps its browser data (review notes,
+preferences) so it moves with the folder; delete `data` to use the per-user
+folder instead. See [Portable copies](../modes/gui.md#portable-copies).
 
 Either way `mbr.exe` is self-contained and does not need the Visual C++
-Redistributable, because the C runtime is linked statically. GUI mode needs the
-Microsoft Edge WebView2 runtime, which ships with Windows 11 and current
-Windows 10, and keeps its browser data under `%LOCALAPPDATA%\mbr\WebView2`.
+Redistributable, because the C runtime is linked statically. GUI mode and
+`mbr --pdf` need the Microsoft Edge WebView2 runtime, which ships with
+Windows 11 and current Windows 10. Without it, mbr says so (in a dialog for the
+window, on stderr with exit code 2 for `--pdf`) and points to Microsoft's
+[download page](https://developer.microsoft.com/microsoft-edge/webview2/):
+install the **Evergreen** runtime and start mbr again. An installed copy keeps
+its browser data under `%LOCALAPPDATA%\mbr\WebView2`.
 
 `mbr.exe` is a windowed program, so starting it never opens a console window.
 From a terminal it still prints its output and errors there, but the prompt

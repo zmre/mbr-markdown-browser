@@ -206,6 +206,17 @@ fn show_error_dialog(title: &'static str, description: String) {
     std::thread::spawn(move || error_dialog(title, &description));
 }
 
+/// Refuses a GUI launch whose webview could not be created at all — Windows
+/// without the WebView2 Runtime — before any window, picker or server, so the
+/// startup error says what to install instead of "Failed to create webview".
+pub fn require_webview_runtime() -> Result<(), BrowserError> {
+    if crate::webview_data::webview_runtime_available() {
+        Ok(())
+    } else {
+        Err(BrowserError::WebView2Missing)
+    }
+}
+
 /// Shows an error dialog and waits for it to be dismissed. For a GUI launch
 /// that failed before (or without) an event loop, where the dialog is the
 /// only place the error shows: a Windows GUI-subsystem `mbr.exe` started

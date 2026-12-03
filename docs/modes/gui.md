@@ -32,9 +32,35 @@ though, so the prompt returns before mbr's output; use `start /wait mbr …` (cm
 or `Start-Process -Wait mbr …` (PowerShell) to wait for it and see its exit
 code. If the window cannot start, the error is also shown in a dialog.
 
-The window's browser data (WebView2's profile: page storage, caches) is kept
-per user in `%LOCALAPPDATA%\mbr\WebView2`, never beside `mbr.exe`, so mbr runs
-from Program Files or any other read-only folder.
+The window needs the Microsoft Edge WebView2 Runtime, which ships with
+Windows 11 and current Windows 10. Where it is missing, mbr shows a dialog
+saying so instead of a window (and `mbr --pdf` refuses with the same message,
+exit code 2); install the **Evergreen** runtime from
+[Microsoft](https://developer.microsoft.com/microsoft-edge/webview2/) and start
+mbr again.
+
+The window's browser data (WebView2's profile: page storage such as review
+notes and preferences, caches) is kept per user in
+`%LOCALAPPDATA%\mbr\WebView2`, never beside `mbr.exe`, so mbr runs from
+Program Files or any other read-only folder — unless the copy is portable.
+
+#### Portable copies
+
+A folder named `data` beside `mbr.exe` makes that copy portable: its browser
+data goes to `data\WebView2` instead, so it travels with the folder (a USB
+stick, a synced tools folder). The portable zip ships with one; the installer
+never creates one. To stop, delete the `data` folder (its browser data goes
+with it).
+
+* If `data` cannot be written to (the zip unpacked into Program Files, a
+  read-only share), mbr logs a warning and uses `%LOCALAPPDATA%\mbr\WebView2`
+  as an installed copy would.
+* Only browser data lives there. Your notes, and each notes folder's
+  `.mbr\config.toml`, stay in the notes folder either way.
+* An installed copy and a portable one keep **separate** browser data, so
+  review notes and preferences made in one do not appear in the other.
+* WebView2 reads and writes its profile constantly; keep the folder on a local
+  disk or a reasonably fast USB drive rather than a network share.
 
 ## Features
 
