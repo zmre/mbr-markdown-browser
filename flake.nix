@@ -701,7 +701,7 @@
             inherit version;
             src = ./components;
             #npmDepsHash = pkgs.lib.fakeHash;
-            npmDepsHash = "sha256-E7Sud4fsO8CkOkaO2xzdzVOXeEwWNwvLNazkoUQpGws=";
+            npmDepsHash = "sha256-I8qKH5MFYjEfnJ8PMok/XDLK3P5ZKgN4i8sUP72XB2I=";
             buildPhase = ''
               npm run build
             '';

@@ -48,12 +48,12 @@ describe('link destinations', () => {
   });
 
   it('print the decoded value once the paragraph is edited', async () => {
-    const saved = await savedFile('[l](u?a&amp;b)\n', (crepe) => {
+    const saved = await savedFile('[lm](u?a&amp;b)\n', (crepe) => {
       const view = viewOf(crepe);
       placeCursor(view, 'l', 1);
       typeText(view, 'x');
     });
-    expect(saved).toBe('[lx](u?a&b)\n');
+    expect(saved).toBe('[lxm](u?a&b)\n');
   });
 });
 

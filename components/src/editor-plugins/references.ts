@@ -311,7 +311,7 @@ export const definitionSchema = $nodeSchema('mbr_definition', () => ({
  * added; Crepe's own is switched off (`CREPE_FEATURE_CONFIGS` in
  * `editor-crepe.ts`), or there would be two carets.
  */
-export const virtualCursorPlugin = $prose(() => createVirtualCursor({ skipWarning: ['inlineCode', 'mbr_link_ref'] }));
+export const virtualCursorPlugin = $prose(() => createVirtualCursor({ skipWarning: ['inlineCode', 'link', 'mbr_link_ref'] }));
 
 export const referencesPlugin = [
   remarkMbrReferences,
