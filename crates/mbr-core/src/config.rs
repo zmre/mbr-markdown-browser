@@ -789,6 +789,13 @@ pub struct Config {
     /// it off.
     #[serde(default = "crate::fences::default_collapsed_fences")]
     pub collapsed_fences: Vec<crate::fences::CollapsedFence>,
+    /// Note types whose per-note page template (`template:`) is ignored:
+    /// such a note renders with `index.html`, as if it named none
+    /// ([`crate::page_template::requested_template_unless_disabled`]).
+    /// Compared trimmed, ignoring ASCII case; `"*"` means every note.
+    /// Default: none.
+    #[serde(default)]
+    pub page_templates_disabled_for: Vec<String>,
     /// Enable incomplete-block marking. `None` = mode default (on for
     /// server/GUI, off for static build). CLI flags
     /// `--mark-incomplete` / `--no-mark-incomplete` force a value.
@@ -1092,6 +1099,7 @@ impl Default for Config {
             incomplete_markers: default_incomplete_markers(),
             claimed_languages: Vec::new(),
             collapsed_fences: crate::fences::default_collapsed_fences(),
+            page_templates_disabled_for: Vec::new(),
             mark_incomplete: None,
             tasks_enabled: true, // Task browser enabled by default (server/GUI only)
             review_enabled: true, // `data-mbr-line` emitted by default (server/GUI only)

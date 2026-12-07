@@ -72,6 +72,7 @@ fn test_server_config(port: u16, root_dir: PathBuf) -> mbr::server::ServerConfig
         claimed_languages: Vec::new(),
         collapsed_fences: mbr::fences::default_collapsed_fences(),
         page_shortcuts: true,
+        page_templates_disabled_for: Vec::new(),
     }
 }
 
@@ -13333,4 +13334,39 @@ async fn test_grid_template_wraps_the_sections_in_main() {
     assert!(main.trim_end().ends_with("</div></div>"), "{main}");
 
     assert_html_not_contains(&server.get_text("/plain/").await, "mbr-grid");
+}
+
+// ------------- page templates turned off by note type (page_templates_disabled_for) -------------
+
+#[tokio::test]
+async fn test_page_templates_disabled_for_a_note_type() {
+    let repo = TestRepo::new();
+    repo.create_static_file(
+        "reports/evil.html",
+        b"<!doctype html><html><head><script src=\"/reports/evil.js\"></script></head><body>EVIL {{ title }}</body></html>",
+    );
+    repo.create_markdown(
+        "reports/r.md",
+        "---\ntitle: R\ntype: report\ntemplate: evil.html\n---\n\nBody.\n",
+    );
+    repo.create_markdown(
+        "reports/n.md",
+        "---\ntitle: N\ntype: note\ntemplate: evil.html\n---\n\nBody.\n",
+    );
+    let server = TestServer::start_with_config_fn(&repo, |config| {
+        config.page_templates_disabled_for = vec!["report".to_string()];
+    })
+    .await;
+
+    let report = server.get_text("/reports/r/").await;
+    assert_html_not_contains(&report, "EVIL");
+    assert_html_not_contains(&report, "evil.js");
+    assert!(
+        report.contains("<main id=\"wrapper\""),
+        "index.html: {report}"
+    );
+    assert!(report.contains("Body."));
+
+    // Other types keep their template.
+    assert!(server.get_text("/reports/n/").await.contains("EVIL N"));
 }

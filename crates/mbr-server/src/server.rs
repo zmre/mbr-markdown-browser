@@ -1597,6 +1597,14 @@ pub struct ServerConfig {
     /// slide keys work either way; the reading actions stay callable as
     /// `window.mbr.scroll*`.
     pub page_shortcuts: bool,
+    /// Note types whose per-note page template (`template:`) is ignored, so
+    /// such a note always renders with `index.html` and its frontmatter cannot
+    /// pull in a repository `.html` file (and the scripts that file loads).
+    /// `"*"` means every note. [`ServerConfig::from`] takes
+    /// `page_templates_disabled_for` from the configuration; an embedding app
+    /// adds its own. See
+    /// [`mbr_core::page_template::requested_template_unless_disabled`].
+    pub page_templates_disabled_for: Vec<String>,
 }
 
 /// The repository storage an embedding app hands the server.
@@ -1698,6 +1706,7 @@ impl From<&mbr_core::config::Config> for ServerConfig {
             claimed_languages: config.claimed_languages.clone(),
             collapsed_fences: config.collapsed_fences.clone(),
             page_shortcuts: true,
+            page_templates_disabled_for: config.page_templates_disabled_for.clone(),
         }
     }
 }
@@ -1977,6 +1986,8 @@ pub struct ServerState {
     pub incomplete_markers: Vec<String>,
     /// Claimed fence languages and collapsed fences, for page renders.
     pub fences: mbr_core::fences::FenceRules,
+    /// Note types whose `template:` is ignored (`ServerConfig`'s field).
+    pub page_templates_disabled_for: Vec<String>,
     /// Whether the task browser (`POST /.mbr/tasks`) is enabled.
     pub tasks_enabled: bool,
     /// Whether block elements carry `data-mbr-line` source lines.
@@ -2611,6 +2622,7 @@ impl Server {
             claimed_languages,
             collapsed_fences,
             page_shortcuts,
+            page_templates_disabled_for,
         } = config;
         let fences = mbr_core::fences::FenceRules::new(&claimed_languages, &collapsed_fences);
         let host_head =
@@ -3113,6 +3125,7 @@ impl Server {
             mark_incomplete,
             incomplete_markers,
             fences,
+            page_templates_disabled_for,
             tasks_enabled,
             review_enabled,
             tasks_stamp_done,
@@ -8230,8 +8243,11 @@ impl Server {
         let readability_scores = mbr_core::readability::scores(&readability_counts);
         // The note's own page template (`template:`), resolved and rendered
         // in place of `index.html` below. Notes without one pay a map lookup.
-        let page_template = mbr_core::page_template::requested_template(&frontmatter)
-            .map(|requested| requested.map(str::to_string));
+        let page_template = mbr_core::page_template::requested_template_unless_disabled(
+            &frontmatter,
+            &config.page_templates_disabled_for,
+        )
+        .map(|requested| requested.map(str::to_string));
         // Use relative path for markdown_source so live reload can match it.
         // `path_to_url` keeps it `/`-separated: the editor splits this value on
         // `/` to build the raw/save URLs and to derive the note's folder for

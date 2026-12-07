@@ -337,7 +337,10 @@ impl Renderer {
         );
 
         let page_template = match choice {
-            PageTemplateChoice::Note => match page_template::requested_template(&frontmatter) {
+            PageTemplateChoice::Note => match page_template::requested_template_unless_disabled(
+                &frontmatter,
+                &self.config.page_templates_disabled_for,
+            ) {
                 None => None,
                 Some(requested) => Some(self.resolve(absolute_path, relative_path, requested?)?),
             },
@@ -469,7 +472,12 @@ pub async fn check_page_template(
         // Unreadable: the export reports it in its own terms.
         return Ok(());
     };
-    if page_template::requested_template(&metadata.metadata).is_none() {
+    if page_template::requested_template_unless_disabled(
+        &metadata.metadata,
+        &config.page_templates_disabled_for,
+    )
+    .is_none()
+    {
         return Ok(());
     }
     let label = crate::url_path::path_to_url(&relative);

@@ -1227,7 +1227,10 @@ impl Builder {
         // not written; the build fails once every page has been tried, so one
         // run lists every broken template.
         let note_label = || mbr_core::url_path::path_to_url(&info.raw_path);
-        let page_template = match mbr_core::page_template::requested_template(&frontmatter) {
+        let page_template = match mbr_core::page_template::requested_template_unless_disabled(
+            &frontmatter,
+            &self.config.page_templates_disabled_for,
+        ) {
             None => None,
             Some(requested) => match requested.and_then(|template| {
                 let vault = self.repo.vault();
