@@ -134,10 +134,10 @@ tower = { version = "0.5", features = ["util"] }
 tower-http = { version = "0.7", features = ["fs", "trace", "set-header", "compression-gzip"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-# Pinned to 0.31: uniffi_bindgen 0.32 pulls askama 0.16, which reads askama.toml
-# via a CARGO_MANIFEST_DIR-relative path that breaks under crane's split vendoring
-# (macOS mbr-quicklook-staticlib build fails). Revisit when crane/askama interop is fixed.
-uniffi = "0.31"
+# uniffi_bindgen 0.32+ pulls askama 0.16, whose askama.toml include breaks under
+# crane's symlinked vendoring; flake.nix patches askama_derive
+# (`overrideVendorCargoPackage` in its `cargoVendorDir`).
+uniffi = "0.33"
 url = "2.5"
 walkdir = "2.5"
 webpki-roots = "1"
