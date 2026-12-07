@@ -5,7 +5,13 @@
     <link rel="icon" type="image/png" href="{{ asset_base }}favicon.png" />
     <link rel="shortcut icon" type="image/png" href="{{ asset_base }}favicon.png" />
     <link rel="stylesheet" href="{{ asset_base }}pico.min.css" />
-    <link href="{{ asset_base }}theme.css" rel="stylesheet" />
+    <link href="{{ asset_base }}theme.css" rel="stylesheet" />{#
+      An embedding app's theme (ServerConfig::theme_vars, see host_head.rs):
+      after mbr's CSS, so it overrides Pico and theme.css, and before the
+      repository's user.css, so a user.css declaration marked !important
+      overrides a host variable. Nothing without a host, so a page without one
+      is byte-identical.
+    #}{{ host_head(part="theme") }}
     <link id="mbr-user-css" href="{{ asset_base }}user.css" rel="stylesheet" />
     <link rel="prefetch" href="{{ asset_base }}site.json" as="fetch" crossorigin />
     {#- MBR configuration, as data: a JSON block (which `script-src` does not
@@ -57,9 +63,9 @@
         "repoId": "{{ repo_id | default(value='') | safe }}"
       }}</script>
     <script src="{{ asset_base }}mbr-bootstrap.js"{% if calendar_companion %} data-mbr-companion-prepaint{% endif %}></script>{#
-      An embedding app's theme and head markup (ServerConfig::theme_vars /
-      extra_head_html, see host_head.rs), last so it overrides mbr's and the
-      repository's CSS; nothing without a host. Keep this call in a custom
-      _head.html to keep the host's theme. Placed before the final newline so a
-      page without a host is byte-identical.
-    #}{{ host_head() }}
+      An embedding app's own head markup (ServerConfig::extra_head_html, see
+      host_head.rs), last of all; nothing without a host. Keep both
+      host_head() calls in a custom _head.html (or one bare host_head(), which
+      renders the theme and this together) to keep the host's theme. Placed
+      before the final newline so a page without a host is byte-identical.
+    #}{{ host_head(part="extra") }}

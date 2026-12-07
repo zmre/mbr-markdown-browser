@@ -59,14 +59,18 @@ let server = Server::init(server_config)?;
   [mbr's](../customization/themes/#mbr-specific-variables). They are written
   as one rule, `<style id="mbr-host-theme">:root { --pico-primary: … !important; }</style>`.
   `!important` makes them win over Pico (whose colours sit on selectors that
-  outrank a plain `:root`), `theme.css` and the repository's own `user.css`.
-  For separate light and dark colours, write CSS
+  outrank a plain `:root`) and `theme.css`. The rule comes *before* the
+  repository's own `user.css`, so a repository can still override a host
+  variable there, but only with `!important` (two `!important` declarations
+  of equal specificity: the later one wins). A plain `user.css` declaration
+  loses to the host. For separate light and dark colours, write CSS
   [`light-dark()`](https://developer.mozilla.org/en-US/docs/Web/CSS/color_value/light-dark):
   it follows the colour scheme Pico sets, including the reader's system
   preference.
 - **`extra_head_html`** (`Option<String>`) is any HTML you want in the head: a
-  stylesheet, a `<meta>`, a script. It is emitted exactly as given, after the
-  theme style, so it can override the variables too. Treat it as your own
+  stylesheet, a `<meta>`, a script. It is emitted exactly as given, as the
+  last thing in the head (after `user.css`), so it can override the variables
+  and the repository's styles too. Treat it as your own
   code: never put text from a repository or a user in it.
 
 Both default to nothing; `ServerConfig::from` leaves them empty.
@@ -86,13 +90,23 @@ declaration, its rule or the `<style>` element, and returns
 
 ### Where the markup appears
 
-The default `_head.html` calls the template function `host_head()` as its last
-line, after mbr's stylesheets, and every page template includes `_head.html`:
-notes, the home page and folder listings, tag pages, media viewers, the
-outside-link page and error pages.
+The default `_head.html` calls the template function `host_head()` twice, and
+every page template includes `_head.html`: notes, the home page and folder
+listings, tag pages, media viewers, the outside-link page and error pages.
+
+| Call | Renders | Where in the default `_head.html` |
+|------|---------|-----------------------------------|
+| `host_head(part="theme")` | the `<style id="mbr-host-theme">` rule | after `pico.min.css` and `theme.css`, before `user.css` |
+| `host_head(part="extra")` | `extra_head_html` | last |
+| `host_head()` (or `part="all"`) | both, theme first | — (for heads of your own) |
+
+The order of the head, top to bottom: Pico, `theme.css`, the host theme, the
+repository's `user.css`, mbr's scripts, then `extra_head_html`.
 
 - **A repository that overrides `_head.html`** in its `.mbr/` gets the theme
-  only if its copy keeps `{{ host_head() }}`.
+  only if its copy keeps the calls. An older copy with a single
+  `{{ host_head() }}` at the end still gets everything, with the host theme
+  after `user.css` (so `user.css` cannot override it).
 - **A note with its own [page template](../features/custom-page-templates/)**
   gets it when the template includes mbr's head
   (`{% include "/.mbr/_head.html" %}`). A template with a head of its own can

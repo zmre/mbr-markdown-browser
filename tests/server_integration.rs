@@ -12913,6 +12913,14 @@ async fn test_host_head_is_in_every_page() {
             "{path}"
         );
     }
+
+    // The theme precedes the repository's user.css (so `!important` there
+    // overrides a host variable); the host's own HTML stays last.
+    let html = server.get_text("/notes/plain/").await;
+    let theme_at = html.find(HOST_THEME_STYLE).unwrap();
+    let user_css_at = html.find("id=\"mbr-user-css\"").unwrap();
+    let extra_at = html.find("<meta name=\"mbr-host\"").unwrap();
+    assert!(theme_at < user_css_at && user_css_at < extra_at, "{html}");
 }
 
 #[tokio::test]

@@ -25,7 +25,7 @@ Partials are prefixed with underscore and included by other templates:
 
 | Partial | Purpose |
 |---------|---------|
-| `_head.html` | Base `<head>` content; ends with `{{ host_head() }}` (see [Host Theme](#host-theme)) |
+| `_head.html` | Base `<head>` content; calls `host_head(part="theme")` before `user.css` and ends with `host_head(part="extra")` (see [Host Theme](#host-theme)) |
 | `_head_markdown.html` | Extended head for markdown |
 | `_nav.html` | Navigation bar |
 | `_breadcrumbs.html` | Breadcrumb bar |
@@ -216,13 +216,19 @@ The `icon()` function draws one of mbr's built-in icons (the [Lucide](https://lu
 
 `host_head()` writes the theme and head markup of an app that embeds mbr (see
 [Embedding mbr in an App](../reference/embedding/#theming-mbr-pages)), and
-nothing everywhere else. The built-in `_head.html` calls it as its last line.
-If you override `_head.html`, keep the call so the page still picks up the
-app's theme:
+nothing everywhere else. The built-in `_head.html` calls it twice: the theme
+just before the `user.css` link, so your `user.css` can override a host colour
+with `!important`, and the app's own markup as its last line. If you override
+`_head.html`, keep both calls so the page still picks up the app's theme:
 
 ```html
-{{ host_head() }}
+<link href="{{ asset_base }}theme.css" rel="stylesheet" />{{ host_head(part="theme") }}
+<link id="mbr-user-css" href="{{ asset_base }}user.css" rel="stylesheet" />
+…
+{{ host_head(part="extra") }}
 ```
+
+A single `{{ host_head() }}` renders both parts in one place.
 
 ## Common Gotchas
 

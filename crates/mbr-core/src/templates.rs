@@ -6,7 +6,7 @@ use std::{
 
 use crate::contact::humanize_date;
 use crate::errors::TemplateError;
-use crate::host_head::HostHead;
+use crate::host_head::{HostHead, HostHeadPart};
 use crate::markdown::SimpleMetadata;
 use crate::page_template::{PageTemplate, PageTemplateError};
 use crate::template_guard::{CostFailureMemo, DEFAULT_TEMPLATE_OUTPUT_MAX_BYTES, render_bounded};
@@ -913,11 +913,28 @@ pub fn register_template_helpers(tera: &mut Tera) {
 /// Registers `host_head()`, rendering `host_head`'s markup, or nothing for
 /// `None` — so every engine has the function and `_head.html` renders the
 /// same in a static build, QuickLook or `mbr -o`, which have no host.
+///
+/// An optional `part` argument picks one piece ([`HostHeadPart`]):
+/// `host_head(part="theme")` the theme `<style>`, `host_head(part="extra")`
+/// the host's HTML, `host_head()` / `part="all"` both.
 fn register_host_head(tera: &mut Tera, host_head: Option<&HostHead>) {
-    let markup: Arc<str> = host_head.map_or_else(|| Arc::from(""), |head| Arc::from(head.html()));
-    tera.register_function(HOST_HEAD_FUNCTION, move |_: Kwargs, _: &State| {
-        Value::safe_string(&markup)
-    });
+    let host_head: Option<Arc<HostHead>> = host_head.cloned().map(Arc::new);
+    tera.register_function(
+        HOST_HEAD_FUNCTION,
+        move |kwargs: Kwargs, _: &State| -> TeraResult<Value> {
+            let part = match kwargs.get::<&str>("part")? {
+                None => HostHeadPart::All,
+                Some(name) => HostHeadPart::from_name(name).ok_or_else(|| {
+                    tera::Error::message(format!(
+                        "host_head(): unknown part `{name}` (use \"theme\", \"extra\" or \"all\")"
+                    ))
+                })?,
+            };
+            Ok(Value::safe_string(
+                host_head.as_deref().map_or("", |head| head.part(part)),
+            ))
+        },
+    );
 }
 
 /// The Tera function `_head.html` calls for the host's markup.
@@ -2901,8 +2918,14 @@ mod tests {
             .find("<meta name=\"host\" content=\"invoicer\">")
             .expect("the extra html");
         assert!(style_at < meta_at && meta_at < head_end, "{page}");
-        // After mbr's own stylesheets, so it overrides them.
-        assert!(page.find("user.css").unwrap() < style_at);
+        // The theme comes after mbr's own stylesheets, so it overrides them,
+        // and before the repository's user.css, so an `!important` there
+        // overrides a host variable (MD5). The host's own HTML stays last.
+        let theme_css_at = page.find("theme.css").unwrap();
+        let user_css_at = page.find("id=\"mbr-user-css\"").unwrap();
+        assert!(theme_css_at < style_at && style_at < user_css_at, "{page}");
+        assert!(user_css_at < meta_at, "{page}");
+        assert!(page.find("mbr-bootstrap.js").unwrap() < meta_at, "{page}");
         // Every other page template includes `_head.html` as well; the
         // server tests render them (error page, listing).
         let outside = templates.render_outside_link(chrome()).unwrap();
@@ -2986,10 +3009,46 @@ mod tests {
     }
 
     #[test]
+    fn host_head_part_picks_the_theme_or_the_extra_html() {
+        let tmp = tempfile::tempdir().unwrap();
+        let templates = Templates::new(tmp.path(), None)
+            .unwrap()
+            .with_host_head(host_head(
+                &[("--pico-primary", "#7c3aed")],
+                Some("<meta name=x>"),
+            ));
+        let render = |source: &str| {
+            templates.render_page_template(
+                &page_template("inv/invoice.html", source, &[]),
+                "<p>body</p>",
+                SimpleMetadata::new(),
+                chrome(),
+            )
+        };
+        assert_eq!(
+            render("[{{ host_head(part=\"theme\") }}]").unwrap(),
+            format!("[{THEME_STYLE}]")
+        );
+        assert_eq!(
+            render("[{{ host_head(part=\"extra\") }}]").unwrap(),
+            "[<meta name=x>]"
+        );
+        assert_eq!(
+            render("[{{ host_head(part=\"all\") }}]").unwrap(),
+            format!("[{THEME_STYLE}\n<meta name=x>]")
+        );
+        assert!(render("[{{ host_head(part=\"nope\") }}]").is_err());
+    }
+
+    #[test]
     fn host_head_renders_nothing_in_a_bare_engine() {
         let mut tera = Tera::default();
         register_template_helpers(&mut tera);
-        tera.add_raw_template("t", "[{{ host_head() }}]").unwrap();
+        tera.add_raw_template(
+            "t",
+            "[{{ host_head() }}{{ host_head(part=\"theme\") }}{{ host_head(part=\"extra\") }}]",
+        )
+        .unwrap();
         assert_eq!(tera.render("t", &Context::new()).unwrap(), "[]");
     }
 
