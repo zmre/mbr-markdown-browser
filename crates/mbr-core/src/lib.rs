@@ -15,6 +15,9 @@
 /// Returns a reqwest `ClientBuilder` pre-configured with bundled Mozilla root
 /// certificates. This avoids reliance on the system certificate store, which
 /// may be absent in sandboxed or minimal Linux environments (e.g. Nix builds).
+// rustls 0.23.48 deprecated the ring provider (no post-quantum key exchange)
+// without a ring replacement; the alternative is aws-lc-rs, a C build.
+#[allow(deprecated)]
 pub fn http_client_builder() -> reqwest::ClientBuilder {
     use std::sync::Arc;
     let tls_config = rustls::ClientConfig::builder_with_provider(Arc::new(
