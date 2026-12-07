@@ -155,6 +155,21 @@ pub struct HtmlConfig {
     /// The note's `type:` (trimmed), which decides whether a fence is
     /// collapsed ([`FenceRules::collapsed_summary`]).
     pub note_type: Option<String>,
+
+    /// The note's grid layout ([`crate::grid`]): the container's style and
+    /// each section's area. `None` (the default) writes the sections as
+    /// always. Only with `enable_sections`.
+    pub grid: Option<GridSections>,
+}
+
+/// A grid layout as the writer applies it: the wrapper's `style` and the
+/// area of each top-level section.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GridSections {
+    /// The `.mbr-grid` element's `style` value (escaped when written).
+    pub container_style: String,
+    /// Which area each section takes ([`crate::grid::SectionAreas::area_for`]).
+    pub areas: crate::grid::SectionAreas,
 }
 
 impl HtmlConfig {
@@ -168,6 +183,7 @@ impl HtmlConfig {
             block_lines: Vec::new(),
             fences: FenceRules::NONE,
             note_type: None,
+            grid: None,
         }
     }
 
@@ -181,6 +197,7 @@ impl HtmlConfig {
             block_lines: Vec::new(),
             fences: FenceRules::NONE,
             note_type: None,
+            grid: None,
         }
     }
 
@@ -201,6 +218,7 @@ impl HtmlConfig {
             block_lines,
             fences: FenceRules::NONE,
             note_type: None,
+            grid: None,
         }
     }
 }
@@ -268,6 +286,9 @@ struct HtmlWriter<'a, I, W> {
 
     // MBR EXTENSION: Section attributes - tracks current section index (0-based)
     current_section: usize,
+    /// How many automatic grid areas have been handed out (see
+    /// [`crate::grid::SectionAreas::area_for`]).
+    grid_next_area: usize,
 
     // MBR EXTENSION: Section wrapping - how many block containers (blockquote,
     // list, list item, table cell, footnote definition, definition list) are
@@ -596,6 +617,7 @@ where
             config,
             section_started: false,
             current_section: 0,
+            grid_next_area: 0,
             container_depth: 0,
             event_index: 0,
             block_line_next: 0,
@@ -755,15 +777,48 @@ where
         }
     }
 
+    /// The attributes of the `<section>` opening at `self.current_section`:
+    /// its `--- {…}` attributes, plus its grid area in a grid layout.
+    fn section_attr_string(&mut self) -> String {
+        let attrs = self.config.section_attrs.get(&self.current_section);
+        let Some(grid) = &self.config.grid else {
+            return attrs.map(|a| a.to_html_attr_string()).unwrap_or_default();
+        };
+        let mut attrs = attrs.cloned().unwrap_or_default();
+        if let Some(area) = grid
+            .areas
+            .area_for(self.current_section, &mut self.grid_next_area)
+        {
+            let declaration = format!("--mbr-grid-area: {area}");
+            match attrs
+                .attrs
+                .iter_mut()
+                .find(|(key, _)| key.eq_ignore_ascii_case("style"))
+            {
+                Some((_, Some(style))) => {
+                    *style = format!("{}; {declaration}", style.trim_end().trim_end_matches(';'));
+                }
+                Some((_, style)) => *style = Some(declaration),
+                None => attrs.attrs.push(("style".to_string(), Some(declaration))),
+            }
+        }
+        attrs.to_html_attr_string()
+    }
+
     fn run(mut self) -> Result<(), W::Error> {
+        // MBR EXTENSION: a grid layout wraps the sections (crate::grid): an
+        // outer element for the container query, the grid inside it.
+        if self.config.enable_sections
+            && let Some(grid) = &self.config.grid
+        {
+            let style = grid.container_style.clone();
+            self.write("<div class=\"mbr-grid-container\"><div class=\"mbr-grid\" style=\"")?;
+            escape_html(&mut self.writer, &style)?;
+            self.write("\">\n")?;
+        }
         // MBR EXTENSION: Emit opening section tag with optional attrs
         if self.config.enable_sections {
-            let attrs_str = self
-                .config
-                .section_attrs
-                .get(&self.current_section)
-                .map(|a| a.to_html_attr_string())
-                .unwrap_or_default();
+            let attrs_str = self.section_attr_string();
             self.write(&format!("<section{}>\n", attrs_str))?;
             self.section_started = true;
         }
@@ -818,12 +873,7 @@ where
                     }
 
                     if self.config.enable_sections && self.container_depth == 0 {
-                        let attrs_str = self
-                            .config
-                            .section_attrs
-                            .get(&self.current_section)
-                            .map(|a| a.to_html_attr_string())
-                            .unwrap_or_default();
+                        let attrs_str = self.section_attr_string();
                         self.write(&format!("</section>\n<hr />\n<section{}>\n", attrs_str))?;
                     } else {
                         // Standard pulldown-cmark behavior. Also used for rules
@@ -869,6 +919,9 @@ where
         // MBR EXTENSION: Emit closing section tag
         if self.config.enable_sections && self.section_started {
             self.write("</section>\n")?;
+        }
+        if self.config.enable_sections && self.config.grid.is_some() {
+            self.write("</div></div>\n")?;
         }
 
         Ok(())
@@ -1720,6 +1773,7 @@ mod tests {
             block_lines: Vec::new(),
             fences: FenceRules::NONE,
             note_type: None,
+            grid: None,
         };
         let html = render_with_config("Hello\n\n---\n\nWorld", config);
 
@@ -1790,6 +1844,7 @@ mod tests {
             block_lines: Vec::new(),
             fences: FenceRules::NONE,
             note_type: None,
+            grid: None,
         };
         let html = render_with_config("```mermaid\ngraph TD\n```", config);
 
@@ -1812,6 +1867,7 @@ mod tests {
             block_lines: Vec::new(),
             fences: FenceRules::NONE,
             note_type: None,
+            grid: None,
         };
         let html = render_with_config("```mermaid\ngraph TD\n```", config);
 
@@ -2453,6 +2509,7 @@ mod tests {
             block_lines,
             fences: FenceRules::NONE,
             note_type: None,
+            grid: None,
         };
         let mut html = String::new();
         push_html_with_config(&mut html, events.into_iter(), config);

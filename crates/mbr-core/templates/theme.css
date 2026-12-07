@@ -4118,3 +4118,61 @@ details.mbr-fence-collapsed > summary {
 details.mbr-fence-collapsed[open] > summary {
   margin-bottom: calc(var(--pico-spacing) * 0.5);
 }
+
+/* Grid layout from frontmatter (`grid-template`, `grid-gap`;
+ * crates/mbr-core/src/grid.rs). The renderer wraps the sections in
+ * `.mbr-grid-container > .mbr-grid` and writes the values as custom
+ * properties: the template on the grid, each section's area on the section.
+ * Custom properties rather than inline `grid-template`, so the stacked and
+ * print layouts below are plain rules, and a repository's user.css can still
+ * override them. The `<hr>` between sections is a divider in a document, not
+ * a grid item. */
+.mbr-grid-container {
+  container: mbr-grid / inline-size;
+}
+
+.mbr-grid {
+  display: grid;
+  grid-template: var(--mbr-grid-template);
+  gap: var(--mbr-grid-gap, var(--pico-spacing));
+  align-items: start;
+}
+
+.mbr-grid > hr {
+  display: none;
+}
+
+.mbr-grid > section {
+  grid-area: var(--mbr-grid-area, auto);
+  /* A wide table or chart scrolls inside its cell instead of stretching the
+   * column past its track. */
+  min-width: 0;
+  margin-bottom: 0;
+}
+
+/* Narrow: one column, sections in source order. */
+@container mbr-grid (width < 40rem) {
+  .mbr-grid {
+    display: block;
+  }
+
+  .mbr-grid > section + section {
+    margin-top: var(--pico-spacing);
+  }
+}
+
+/* On paper (and in a PDF export): one column, and a page break falls between
+ * sections rather than inside one where it can. */
+@media print {
+  .mbr-grid {
+    display: block;
+  }
+
+  .mbr-grid > section {
+    break-inside: avoid;
+  }
+
+  .mbr-grid > section + section {
+    margin-top: var(--pico-spacing);
+  }
+}

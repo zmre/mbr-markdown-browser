@@ -13296,3 +13296,41 @@ async fn test_page_shortcuts_reach_the_page_config() {
         assert!(html.contains("\"pageShortcuts\": false"), "{path}: {html}");
     }
 }
+
+// ---------------------- grid layout from frontmatter (grid.rs) ----------------------
+
+#[tokio::test]
+async fn test_grid_template_wraps_the_sections_in_main() {
+    let repo = TestRepo::new();
+    repo.create_markdown(
+        "dash.md",
+        "---\ngrid-template: '\"top top\" \"l r\" / 1fr 1fr'\n---\n# Dash\n\n---\n\nLeft\n\n--- {area=top}\n\nTop\n",
+    );
+    repo.create_markdown("plain.md", "# Plain\n\n---\n\nTwo\n");
+    let server = TestServer::start(&repo).await;
+
+    let html = server.get_text("/dash/").await;
+    let main = &html[html.find("<main").unwrap()..html.find("</main>").unwrap()];
+    assert!(
+        main.contains("<div class=\"mbr-grid-container\"><div class=\"mbr-grid\" style=\"--mbr-grid-template: &quot;top top&quot; &quot;l r&quot; / 1fr 1fr\">"),
+        "{main}"
+    );
+    assert!(
+        main.contains("<section style=\"--mbr-grid-area: l\">"),
+        "{main}"
+    );
+    // (Pages carry `data-mbr-line` on blocks, hence the open `<p`.)
+    assert!(
+        main.contains("<section style=\"--mbr-grid-area: r\">\n<p"),
+        "{main}"
+    );
+    let top = main
+        .find("<section style=\"--mbr-grid-area: top\">")
+        .expect("top");
+    assert!(main[top..].contains(">Top</p>"), "{main}");
+    let r = main.find("--mbr-grid-area: r").unwrap();
+    assert!(main[r..top].contains(">Left</p>"), "{main}");
+    assert!(main.trim_end().ends_with("</div></div>"), "{main}");
+
+    assert_html_not_contains(&server.get_text("/plain/").await, "mbr-grid");
+}

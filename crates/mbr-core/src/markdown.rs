@@ -2314,6 +2314,8 @@ fn finish_render(
     // their Reveal.js background URLs get the same rewrite as an image source.
     let section_attrs =
         transform_section_background_urls(section_attrs, &state.link_transform_config);
+    // A grid layout from frontmatter takes each section's `area=` (crate::grid).
+    let (section_attrs, grid) = grid_sections(&state.metadata_parsed, section_attrs, file);
     // Author attributes on an element mbr writes: no event handlers or script
     // URLs unless raw HTML passes through.
     let section_attrs = crate::raw_html::filter_section_attrs(section_attrs, raw_html);
@@ -2337,6 +2339,7 @@ fn finish_render(
         enable_math_fences: math_fences,
         fences,
         note_type,
+        grid,
         ..crate::html::HtmlConfig::mbr_with_attrs_and_block_lines(
             section_attrs,
             block_lines.into_entries(),
@@ -2357,15 +2360,73 @@ fn finish_render(
 /// A note's `type:` from its parsed frontmatter, trimmed; `None` when it has
 /// none, it is blank or it is not a string.
 fn note_type_of(metadata: &Option<Yaml>) -> Option<String> {
+    frontmatter_string(metadata, "type")
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+}
+
+/// The string value of the top-level frontmatter `key`, if it is one.
+fn frontmatter_string<'y>(metadata: &'y Option<Yaml>, key: &str) -> Option<&'y str> {
     let Some(Yaml::Hash(map)) = metadata else {
         return None;
     };
-    match map.get(&Yaml::String("type".to_string())) {
-        Some(Yaml::String(value)) => {
-            Some(value.trim().to_string()).filter(|value| !value.is_empty())
-        }
+    match map.get(&Yaml::String(key.to_string())) {
+        Some(Yaml::String(value)) => Some(value),
         _ => None,
     }
+}
+
+/// The note's grid layout ([`crate::grid`]) from its `grid-template` and
+/// `grid-gap` frontmatter, and the section attributes without the `area=`
+/// each section used to pick its area. Without a `grid-template` (or with
+/// one that is refused, logged at WARN naming `file`), the attributes are
+/// returned untouched and there is no grid.
+fn grid_sections(
+    metadata: &Option<Yaml>,
+    mut section_attrs: HashMap<usize, ParsedAttrs>,
+    file: &Path,
+) -> (
+    HashMap<usize, ParsedAttrs>,
+    Option<crate::html::GridSections>,
+) {
+    let Some(template) = frontmatter_string(metadata, "grid-template") else {
+        return (section_attrs, None);
+    };
+    let gap = frontmatter_string(metadata, "grid-gap");
+    let layout = match crate::grid::GridLayout::new(template, gap) {
+        Ok(layout) => layout,
+        Err(error) => {
+            tracing::warn!("{}: grid layout ignored: {error}", file.display());
+            return (section_attrs, None);
+        }
+    };
+    let explicit: HashMap<usize, String> = section_attrs
+        .iter_mut()
+        .filter_map(|(index, attrs)| {
+            let at = attrs
+                .attrs
+                .iter()
+                .position(|(key, _)| key.eq_ignore_ascii_case("area"))?;
+            let (_, value) = attrs.attrs.remove(at);
+            let name = value.unwrap_or_default();
+            if crate::grid::is_area_name(&name) {
+                Some((*index, name))
+            } else {
+                tracing::warn!(
+                    "{}: {}",
+                    file.display(),
+                    crate::grid::GridError::AreaName { name }
+                );
+                None
+            }
+        })
+        .collect();
+    let grid = crate::html::GridSections {
+        container_style: layout.container_style(),
+        areas: layout.section_areas(&explicit),
+    };
+    (section_attrs, Some(grid))
 }
 
 /// Renders markdown text to HTML, synchronously and without network access.
@@ -7580,6 +7641,100 @@ https://gist.github.com/rpinna/b97f8505940f255e8ebbd9a17c76f3ea
         );
         // The prose marker is highlighted; neither fence's is.
         assert_eq!(html.matches("mbr-incomplete").count(), 1, "{html}");
+    }
+
+    fn render_plain(source: &str) -> String {
+        let root = Path::new("/nonexistent-mbr-test-root");
+        render_str(source, &root.join("note.md"), plain_options(root, true))
+            .unwrap()
+            .html
+    }
+
+    #[test]
+    fn grid_template_lays_sections_out_in_area_order() {
+        let html = render_plain(
+            "---\ngrid-template: '\"head head\" \"left right\" / 1fr 2fr'\ngrid-gap: 1rem\n---\n\
+             # Title\n\n---\n\nLeft\n\n---\n\nRight\n\n---\n\nExtra\n",
+        );
+        assert!(
+            html.starts_with(
+                "<div class=\"mbr-grid-container\"><div class=\"mbr-grid\" style=\"--mbr-grid-template: &quot;head head&quot; &quot;left right&quot; / 1fr 2fr; --mbr-grid-gap: 1rem\">\n\
+                 <section style=\"--mbr-grid-area: head\">\n"
+            ),
+            "{html}"
+        );
+        assert!(
+            html.contains("<section style=\"--mbr-grid-area: left\">\n<p>Left</p>"),
+            "{html}"
+        );
+        assert!(
+            html.contains("<section style=\"--mbr-grid-area: right\">\n<p>Right</p>"),
+            "{html}"
+        );
+        // Out of names: placed automatically.
+        assert!(html.contains("<section>\n<p>Extra</p>"), "{html}");
+        assert!(html.ends_with("</section>\n</div></div>\n"), "{html}");
+    }
+
+    #[test]
+    fn an_area_attribute_overrides_the_order_and_is_not_emitted() {
+        let html = render_plain(
+            "---\ngrid-template: '\"a b\" \"c c\"'\n---\nFirst\n\n--- {area=c .wide}\n\nSecond\n\n---\n\nThird\n",
+        );
+        assert!(
+            html.contains("<section style=\"--mbr-grid-area: a\">\n<p>First</p>"),
+            "{html}"
+        );
+        assert!(
+            html.contains("<section class=\"wide\" style=\"--mbr-grid-area: c\">\n<p>Second</p>"),
+            "{html}"
+        );
+        assert!(
+            html.contains("<section style=\"--mbr-grid-area: b\">\n<p>Third</p>"),
+            "{html}"
+        );
+        assert!(!html.contains("area=\""), "{html}");
+    }
+
+    #[test]
+    fn an_author_style_keeps_its_declarations_beside_the_area() {
+        let html = render_plain(
+            "---\ngrid-template: '\"a\" \"b\"'\n---\nOne\n\n--- {style=\"color: red;\"}\n\nTwo\n",
+        );
+        assert!(
+            html.contains("<section style=\"color: red; --mbr-grid-area: b\">"),
+            "{html}"
+        );
+    }
+
+    #[test]
+    fn a_refused_grid_template_renders_as_without_one() {
+        let plain = render_plain("# T\n\n--- {area=a}\n\nB\n");
+        for template in [
+            "'\"a\"; color: red'",
+            "url(x)",
+            "'\"a\" } body {'",
+            "[1, 2]",
+        ] {
+            let html = render_plain(&format!(
+                "---\ngrid-template: {template}\n---\n# T\n\n--- {{area=a}}\n\nB\n"
+            ));
+            assert!(!html.contains("mbr-grid"), "{template}: {html}");
+            assert_eq!(html, plain, "{template}");
+        }
+        // Without a grid an `area=` attribute is an ordinary attribute, as before.
+        assert!(plain.contains("<section area=\"a\">"), "{plain}");
+    }
+
+    #[test]
+    fn a_bad_area_name_is_dropped_and_the_section_placed_in_order() {
+        let html =
+            render_plain("---\ngrid-template: '\"a b\"'\n---\nOne\n\n--- {area=\"x;y\"}\n\nTwo\n");
+        assert!(
+            html.contains("<section style=\"--mbr-grid-area: b\">\n<p>Two</p>"),
+            "{html}"
+        );
+        assert!(!html.contains("x;y"), "{html}");
     }
 
     #[test]

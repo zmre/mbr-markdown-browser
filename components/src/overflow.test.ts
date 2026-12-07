@@ -393,3 +393,36 @@ describe('listing file cards', () => {
     expect(footer && declaration(footer, 'border-top')).toBe('0')
   })
 })
+
+/**
+ * Grid layout from frontmatter (`grid-template`; crates/mbr-core/src/grid.rs):
+ * the renderer writes custom properties and these rules turn them into the
+ * grid, stack it below a container width and print it as one column.
+ */
+describe('theme.css: grid layout', () => {
+  const unconditional = (selector: string): Rule | undefined =>
+    rulesFor(selector).find((r) => r.conditions.length === 0)
+
+  it('lays the sections out from the custom properties', () => {
+    expect(declaration(unconditional('.mbr-grid-container')!, 'container')).toBe('mbr-grid / inline-size')
+    const grid = unconditional('.mbr-grid')!
+    expect(declaration(grid, 'display')).toBe('grid')
+    expect(declaration(grid, 'grid-template')).toBe('var(--mbr-grid-template)')
+    expect(declaration(grid, 'gap')).toBe('var(--mbr-grid-gap, var(--pico-spacing))')
+    const section = unconditional('.mbr-grid > section')!
+    expect(declaration(section, 'grid-area')).toBe('var(--mbr-grid-area, auto)')
+    // A wide table scrolls in its cell instead of widening the track.
+    expect(declaration(section, 'min-width')).toBe('0')
+    expect(declaration(unconditional('.mbr-grid > hr')!, 'display')).toBe('none')
+  })
+
+  it('stacks in source order below the container width and on paper', () => {
+    const stacked = rulesFor('.mbr-grid').filter((r) => declaration(r, 'display') === 'block')
+    expect(stacked.map((r) => r.conditions)).toEqual([['@container mbr-grid (width < 40rem)'], ['@media print']])
+    // Nothing reorders the sections in those layouts.
+    for (const rule of rulesFor('.mbr-grid > section').filter((r) => r.conditions.length > 0)) {
+      expect(declaration(rule, 'order')).toBeUndefined()
+      expect(declaration(rule, 'grid-area')).toBeUndefined()
+    }
+  })
+})
