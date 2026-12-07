@@ -120,9 +120,42 @@ repository's `user.css`, mbr's scripts, then `extra_head_html`.
 frontmatter field is also a template variable, so a variable could be replaced
 by a note's own `host_head:` field.
 
+### Keeping host settings across configuration reloads
+
 `LiveServer` (the desktop app's server, which rebuilds itself when
-`config.toml` changes) builds its `ServerConfig` from the configuration file
-alone, so it carries no host markup. An embedding app uses `Server` directly.
+`config.toml` changes) builds a new `ServerConfig` from the configuration on
+every reload. `LiveServer::init` carries no host settings. To keep yours, start
+it with `LiveServer::init_with` and a `ServerCustomizer`
+(`Arc<dyn Fn(ServerConfig) -> ServerConfig + Send + Sync>`). It runs on every
+`ServerConfig` the live server builds: at start, on each reload, and on each
+`rebuild()`.
+
+```rust
+use mbr_server::live::{ConfigReader, LiveServer, ServerCustomizer};
+
+let theme = Arc::new(RwLock::new(my_theme_vars()));
+let customize: ServerCustomizer = {
+    let theme = Arc::clone(&theme);
+    Arc::new(move |mut server_config| {
+        server_config.theme_vars = theme.read().clone();
+        server_config.extra_head_html = Some(MY_WIDGET_HEAD.into());
+        server_config.embedded = Some(my_storage.clone());
+        server_config
+    })
+};
+let live = LiveServer::init_with(config, gui_mode, read_config, customize)?;
+
+// Later, when the app's theme changes:
+*theme.write() = my_theme_vars();
+live.rebuild().await?;
+```
+
+`LiveServer::rebuild()` builds the server again from the configuration being
+served, running the customizer again, and then sends `reloaded` to every open
+page. It keeps the port, the live-reload sockets and the repository index, as a
+reload does. If the new server cannot be built (a theme value is refused), it
+returns the `ServerError`, the current server keeps serving and no page
+reloads.
 
 ## Serving notes written by someone else
 
