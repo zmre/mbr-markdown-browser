@@ -183,6 +183,10 @@ A claimed fence can also be [collapsed](../markdown/code/#collapsed-code-blocks)
 (`ServerConfig::collapsed_fences`): then the same `<pre>` is inside the
 `<details class="mbr-fence-collapsed">`.
 
+`ServerConfig::collapsed_regions` does the same for the blocks between two
+marker comments ([Collapsed regions](../markdown/code/#collapsed-regions)),
+as `<details class="mbr-region-collapsed">`.
+
 ## Page shortcuts
 
 mbr binds single keys on every page (`/`, `e`, `f`, `j`/`k`, `g g`, … see

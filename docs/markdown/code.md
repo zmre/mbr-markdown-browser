@@ -63,6 +63,42 @@ The note type is the note's `type:` frontmatter, compared ignoring case. The
 default folds `ledgeline-report` fences on `type: report` notes;
 `collapsed_fences = []` turns that off.
 
+## Collapsed regions
+
+The same toggle can fold any run of blocks, marked by two HTML comments each on
+a line of its own. `collapsed_regions` in `.mbr/config.toml` names the markers:
+
+```toml
+# .mbr/config.toml (this entry is the default)
+[[collapsed_regions]]
+start = "ledgeline-report:data"
+end = "/ledgeline-report:data"
+summary = "Show data"        # the toggle's text; default "Show data"
+note_types = ["report"]      # omit, or [], for every note
+```
+
+```markdown
+<!-- ledgeline-report:data -->
+| Month | Total |
+|-------|-------|
+| Jan   | 10    |
+<!-- /ledgeline-report:data -->
+```
+
+On a matching note the table renders inside
+`<details class="mbr-region-collapsed"><summary>Show data</summary>…</details>`,
+closed; what is outside the markers (a chart image after it, say) stays
+visible. As with fences, a region left closed is not printed or exported to
+PDF. Other markdown viewers ignore the comments and show the table.
+
+A region is folded only when it is whole: a start marker with its end marker,
+both at the same level (not one inside a list or quote and the other outside),
+with no `---` section break between them and no second region of the same
+kind inside. Anything else — an end marker missing, nested markers, a note of
+another type — renders exactly as it would without the setting; content is
+never hidden by a marker that is out of place. `collapsed_regions = []` turns
+the default off.
+
 ## Code an app renders itself
 
 An app that embeds mbr can claim a fence language (`claimed_languages` in

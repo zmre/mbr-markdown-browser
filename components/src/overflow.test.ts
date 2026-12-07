@@ -426,3 +426,16 @@ describe('theme.css: grid layout', () => {
     }
   })
 })
+
+/** Collapsed fences and regions (crates/mbr-core/src/fences.rs) stay closed on paper. */
+describe('theme.css: collapsed fences and regions in print', () => {
+  it('prints a closed one not at all, and an opened one without its toggle', () => {
+    const closed = rulesFor('details:is(.mbr-fence-collapsed, .mbr-region-collapsed):not([open])')
+    expect(closed.map((r) => [r.conditions, declaration(r, 'display')])).toEqual([[['@media print'], 'none']])
+    const toggle = rulesFor('details:is(.mbr-fence-collapsed, .mbr-region-collapsed) > summary').find(
+      (r) => r.conditions.length > 0
+    )
+    expect(toggle?.conditions).toEqual(['@media print'])
+    expect(declaration(toggle!, 'display')).toBe('none')
+  })
+})

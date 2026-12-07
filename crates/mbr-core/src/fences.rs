@@ -14,9 +14,21 @@
 //!   </details>`, closed. Whatever follows the fence is untouched. The
 //!   default folds `ledgeline-report` fences on `type: report` notes.
 //!
-//! Both are matched on the fence's language: the first word of its info
-//! string, compared exactly. Note types compare trimmed and ignoring ASCII
-//! case, so `type: Report` matches `report`.
+//! - **Collapsed regions** (`[[collapsed_regions]]`): the blocks between two
+//!   marker comments, `<!-- START -->` and `<!-- END -->` each alone on its
+//!   line, on a note whose `type:` is one of `note_types`, render inside
+//!   `<details class="mbr-region-collapsed"><summary>Show data</summary>…
+//!   </details>`, closed. The default folds
+//!   `ledgeline-report:data` … `/ledgeline-report:data` on `type: report`
+//!   notes. A marker without its partner, a region inside another of the same
+//!   kind, or a pair that does not enclose whole blocks at one level (or
+//!   crosses a `---` section break) is left exactly as it renders without the
+//!   rule: nothing is ever hidden that is not properly enclosed.
+//!
+//! Fences are matched on the fence's language: the first word of its info
+//! string, compared exactly; markers on the comment's text, trimmed, exactly.
+//! Note types compare trimmed and ignoring ASCII case, so `type: Report`
+//! matches `report`.
 
 use std::sync::Arc;
 
@@ -42,15 +54,78 @@ pub struct CollapsedFence {
 impl CollapsedFence {
     /// Whether this entry folds a `language` fence on a note of `note_type`.
     fn applies(&self, language: &str, note_type: Option<&str>) -> bool {
-        self.language == language
-            && (self.note_types.is_empty()
-                || note_type.is_some_and(|note_type| {
-                    let note_type = note_type.trim();
-                    self.note_types
-                        .iter()
-                        .any(|wanted| wanted.trim().eq_ignore_ascii_case(note_type))
-                }))
+        self.language == language && note_type_matches(&self.note_types, note_type)
     }
+}
+
+/// Whether a rule for `note_types` (empty: every note) applies to a note of
+/// `note_type`, compared trimmed and ignoring ASCII case.
+fn note_type_matches(note_types: &[String], note_type: Option<&str>) -> bool {
+    note_types.is_empty()
+        || note_type.is_some_and(|note_type| {
+            let note_type = note_type.trim();
+            note_types
+                .iter()
+                .any(|wanted| wanted.trim().eq_ignore_ascii_case(note_type))
+        })
+}
+
+/// The `<summary>` text of a collapsed region that names none.
+pub const DEFAULT_REGION_SUMMARY: &str = "Show data";
+
+/// One `[[collapsed_regions]]` entry of the configuration: the blocks between
+/// the comments `<!-- start -->` and `<!-- end -->`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CollapsedRegion {
+    /// The text of the opening marker comment (`ledgeline-report:data` for
+    /// `<!-- ledgeline-report:data -->`).
+    pub start: String,
+    /// The text of the closing marker comment.
+    pub end: String,
+    /// The text of the `<summary>` that opens it. Default:
+    /// [`DEFAULT_REGION_SUMMARY`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
+    /// The note `type:` values it applies to. Empty: every note.
+    #[serde(default)]
+    pub note_types: Vec<String>,
+}
+
+impl CollapsedRegion {
+    /// The `<summary>` text.
+    pub fn summary_text(&self) -> &str {
+        self.summary.as_deref().unwrap_or(DEFAULT_REGION_SUMMARY)
+    }
+}
+
+/// The default `collapsed_regions`: a Ledgeline report's data table, between
+/// `<!-- ledgeline-report:data -->` and `<!-- /ledgeline-report:data -->`,
+/// on `type: report` notes.
+pub fn default_collapsed_regions() -> Vec<CollapsedRegion> {
+    vec![CollapsedRegion {
+        start: "ledgeline-report:data".to_string(),
+        end: "/ledgeline-report:data".to_string(),
+        summary: Some(DEFAULT_REGION_SUMMARY.to_string()),
+        note_types: vec!["report".to_string()],
+    }]
+}
+
+/// The name in a marker comment: an HTML block that is exactly one comment,
+/// `<!--`, optional spaces, a name of ASCII letters, digits and `:/_.-`, optional
+/// spaces, `-->` (then only whitespace). `None` for anything else.
+pub(crate) fn marker_name(html: &str) -> Option<&str> {
+    let name = html
+        .trim()
+        .strip_prefix("<!--")?
+        .strip_suffix("-->")?
+        .trim_matches([' ', '\t']);
+    let valid = !name.is_empty()
+        && name.len() <= 128
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"/:_.-".contains(&b))
+        && !name.contains("--");
+    valid.then_some(name)
 }
 
 /// The default `collapsed_fences`: `ledgeline-report` fences on
@@ -74,6 +149,7 @@ pub struct FenceRules {
 struct Rules {
     claimed: Vec<String>,
     collapsed: Vec<CollapsedFence>,
+    regions: Vec<CollapsedRegion>,
 }
 
 impl FenceRules {
@@ -103,8 +179,53 @@ impl FenceRules {
             return Self::NONE;
         }
         Self {
-            inner: Some(Arc::new(Rules { claimed, collapsed })),
+            inner: Some(Arc::new(Rules {
+                claimed,
+                collapsed,
+                regions: Vec::new(),
+            })),
         }
+    }
+
+    /// These rules plus `regions` (`collapsed_regions`). Entries with an
+    /// empty or equal start and end are dropped.
+    pub fn with_regions(self, regions: &[CollapsedRegion]) -> Self {
+        let regions: Vec<CollapsedRegion> = regions
+            .iter()
+            .map(|region| CollapsedRegion {
+                start: region.start.trim().to_string(),
+                end: region.end.trim().to_string(),
+                ..region.clone()
+            })
+            .filter(|region| {
+                !region.start.is_empty() && !region.end.is_empty() && region.start != region.end
+            })
+            .collect();
+        if regions.is_empty() {
+            return self;
+        }
+        let (claimed, collapsed) = match self.inner {
+            Some(rules) => (rules.claimed.clone(), rules.collapsed.clone()),
+            None => (Vec::new(), Vec::new()),
+        };
+        Self {
+            inner: Some(Arc::new(Rules {
+                claimed,
+                collapsed,
+                regions,
+            })),
+        }
+    }
+
+    /// The collapsed regions that apply to a note of `note_type`.
+    pub fn regions_for<'r>(
+        &'r self,
+        note_type: Option<&'r str>,
+    ) -> impl Iterator<Item = &'r CollapsedRegion> + 'r {
+        self.inner
+            .iter()
+            .flat_map(|rules| rules.regions.iter())
+            .filter(move |region| note_type_matches(&region.note_types, note_type))
     }
 
     /// Whether a host claimed fences in `language`.
@@ -139,6 +260,53 @@ mod tests {
 
     fn strings(values: &[&str]) -> Vec<String> {
         values.iter().map(|v| v.to_string()).collect()
+    }
+
+    #[test]
+    fn marker_names() {
+        assert_eq!(
+            marker_name("<!-- ledgeline-report:data -->\n"),
+            Some("ledgeline-report:data")
+        );
+        assert_eq!(
+            marker_name("<!--/ledgeline-report:data-->"),
+            Some("/ledgeline-report:data")
+        );
+        for html in [
+            "<!-- -->",
+            "<!-- two words -->",
+            "<!-- a --> <b>x</b>",
+            "<p><!-- a --></p>",
+            "<!-- a -- b -->",
+            "<!-- a\nb -->",
+            "<!-- <script> -->",
+            "<!-- a",
+        ] {
+            assert_eq!(marker_name(html), None, "{html:?}");
+        }
+    }
+
+    #[test]
+    fn regions_by_note_type() {
+        let rules = FenceRules::NONE.with_regions(&default_collapsed_regions());
+        assert_ne!(rules, FenceRules::NONE);
+        assert_eq!(rules.regions_for(Some("Report")).count(), 1);
+        assert_eq!(rules.regions_for(Some("note")).count(), 0);
+        assert_eq!(rules.regions_for(None).count(), 0);
+        let region = rules.regions_for(Some("report")).next().unwrap();
+        assert_eq!(region.summary_text(), "Show data");
+        // Claimed languages survive adding regions.
+        let both =
+            FenceRules::new(&["x".to_string()], &[]).with_regions(&default_collapsed_regions());
+        assert!(both.is_claimed("x"));
+        // Degenerate entries are dropped.
+        let none = FenceRules::NONE.with_regions(&[CollapsedRegion {
+            start: "a".into(),
+            end: " a ".into(),
+            summary: None,
+            note_types: vec![],
+        }]);
+        assert_eq!(none, FenceRules::NONE);
     }
 
     #[test]

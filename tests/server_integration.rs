@@ -71,6 +71,7 @@ fn test_server_config(port: u16, root_dir: PathBuf) -> mbr::server::ServerConfig
         raw_html: Default::default(),
         claimed_languages: Vec::new(),
         collapsed_fences: mbr::fences::default_collapsed_fences(),
+        collapsed_regions: mbr::fences::default_collapsed_regions(),
         page_shortcuts: true,
         page_templates_disabled_for: Vec::new(),
     }
@@ -13369,4 +13370,28 @@ async fn test_page_templates_disabled_for_a_note_type() {
 
     // Other types keep their template.
     assert!(server.get_text("/reports/n/").await.contains("EVIL N"));
+}
+
+#[tokio::test]
+async fn test_report_data_regions_collapse_by_default() {
+    let repo = TestRepo::new();
+    let body = "<!-- ledgeline-report:data -->\n| Month | Total |\n|---|---|\n| Jan | 10 |\n<!-- /ledgeline-report:data -->\n\n![chart](chart.svg)\n";
+    repo.create_markdown("r.md", &format!("---\ntype: report\n---\n# R\n\n{body}"));
+    repo.create_markdown("n.md", &format!("# N\n\n{body}"));
+    let server = TestServer::start(&repo).await;
+
+    let report = server.get_text("/r/").await;
+    let open = report
+        .find("<details class=\"mbr-region-collapsed\"><summary>Show data</summary>")
+        .expect("collapsed");
+    let close = report[open..].find("</details>").unwrap() + open;
+    assert!(report[open..close].contains("<table"), "{report}");
+    assert!(
+        report[close..].contains("chart.svg"),
+        "the chart stays visible"
+    );
+
+    let note = server.get_text("/n/").await;
+    assert_html_not_contains(&note, "mbr-region-collapsed");
+    assert!(note.contains("<table"));
 }

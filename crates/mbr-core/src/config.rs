@@ -789,6 +789,13 @@ pub struct Config {
     /// it off.
     #[serde(default = "crate::fences::default_collapsed_fences")]
     pub collapsed_fences: Vec<crate::fences::CollapsedFence>,
+    /// Regions between two marker comments rendered folded inside
+    /// `<details class="mbr-region-collapsed">`, by note `type:`
+    /// ([`crate::fences::CollapsedRegion`]). Default:
+    /// `ledgeline-report:data` … `/ledgeline-report:data` on `type: report`
+    /// notes. `[]` turns it off.
+    #[serde(default = "crate::fences::default_collapsed_regions")]
+    pub collapsed_regions: Vec<crate::fences::CollapsedRegion>,
     /// Note types whose per-note page template (`template:`) is ignored:
     /// such a note renders with `index.html`, as if it named none
     /// ([`crate::page_template::requested_template_unless_disabled`]).
@@ -1099,6 +1106,7 @@ impl Default for Config {
             incomplete_markers: default_incomplete_markers(),
             claimed_languages: Vec::new(),
             collapsed_fences: crate::fences::default_collapsed_fences(),
+            collapsed_regions: crate::fences::default_collapsed_regions(),
             page_templates_disabled_for: Vec::new(),
             mark_incomplete: None,
             tasks_enabled: true, // Task browser enabled by default (server/GUI only)
@@ -2005,6 +2013,7 @@ impl Config {
     /// ([`crate::fences`]), for a render.
     pub fn fence_rules(&self) -> crate::fences::FenceRules {
         crate::fences::FenceRules::new(&self.claimed_languages, &self.collapsed_fences)
+            .with_regions(&self.collapsed_regions)
     }
 
     /// Whether `other` configures the same thing as `self`, field for field
@@ -2442,6 +2451,27 @@ mod tests {
             .extract()
             .unwrap();
         assert!(off.collapsed_fences.is_empty());
+
+        assert_eq!(
+            Config::default().collapsed_regions,
+            crate::fences::default_collapsed_regions()
+        );
+        let regions: Config = Figment::from(Serialized::defaults(Config::default()))
+            .merge(Toml::string(
+                "[[collapsed_regions]]\nstart = \"a\"\nend = \"/a\"\nnote_types = [\"dash\"]\n",
+            ))
+            .extract()
+            .unwrap();
+        assert_eq!(
+            regions.collapsed_regions,
+            [crate::fences::CollapsedRegion {
+                start: "a".to_string(),
+                end: "/a".to_string(),
+                summary: None,
+                note_types: vec!["dash".to_string()],
+            }]
+        );
+        assert_eq!(regions.fence_rules().regions_for(Some("dash")).count(), 1);
     }
 
     #[test]

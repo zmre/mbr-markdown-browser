@@ -362,6 +362,19 @@ where
             }
         }
         let block = start.start..end;
+        // A lone marker comment (`<!-- name -->`, crate::fences) is inert and
+        // goes through as written, so the render can still see a collapsed
+        // region's boundary; it applies this policy to any marker that is not
+        // one (`markdown::resolve_region_markers`).
+        if crate::fences::marker_name(&html).is_some() {
+            self.pending.extend([
+                (Event::Start(MdTag::HtmlBlock), start.clone()),
+                (Event::Html(CowStr::from(html)), block.clone()),
+                (Event::End(TagEnd::HtmlBlock), block),
+            ]);
+            self.pending.extend(trailing);
+            return;
+        }
         match self.policy {
             RawHtmlPolicy::Passthrough => unreachable!("passthrough never buffers"),
             RawHtmlPolicy::Sanitize => {

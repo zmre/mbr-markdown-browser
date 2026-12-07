@@ -1589,6 +1589,12 @@ pub struct ServerConfig {
     /// [`ServerConfig::from`] takes `collapsed_fences` from the
     /// configuration (default: `ledgeline-report` on `type: report`).
     pub collapsed_fences: Vec<mbr_core::fences::CollapsedFence>,
+    /// Regions between two marker comments rendered folded in
+    /// `<details class="mbr-region-collapsed">`, by note `type:` (see
+    /// [`mbr_core::fences`]). [`ServerConfig::from`] takes
+    /// `collapsed_regions` from the configuration (default:
+    /// `ledgeline-report:data` … `/ledgeline-report:data` on `type: report`).
+    pub collapsed_regions: Vec<mbr_core::fences::CollapsedRegion>,
     /// Whether mbr's page-level single-key shortcuts (`/`, `e`, `j`/`k`,
     /// `g g`, …) are on. `true` (the default, and what
     /// [`ServerConfig::from`] gives) keeps them; an embedding app that owns
@@ -1705,6 +1711,7 @@ impl From<&mbr_core::config::Config> for ServerConfig {
             raw_html: config.raw_html,
             claimed_languages: config.claimed_languages.clone(),
             collapsed_fences: config.collapsed_fences.clone(),
+            collapsed_regions: config.collapsed_regions.clone(),
             page_shortcuts: true,
             page_templates_disabled_for: config.page_templates_disabled_for.clone(),
         }
@@ -2621,10 +2628,12 @@ impl Server {
             raw_html,
             claimed_languages,
             collapsed_fences,
+            collapsed_regions,
             page_shortcuts,
             page_templates_disabled_for,
         } = config;
-        let fences = mbr_core::fences::FenceRules::new(&claimed_languages, &collapsed_fences);
+        let fences = mbr_core::fences::FenceRules::new(&claimed_languages, &collapsed_fences)
+            .with_regions(&collapsed_regions);
         let host_head =
             mbr_core::host_head::HostHead::new(extra_head_html.as_deref(), &theme_vars)?;
         let csp_headers = crate::csp::CspHeaders::new(&content_security_policy)?;

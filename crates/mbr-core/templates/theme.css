@@ -3467,14 +3467,15 @@ main li.mbr-agenda-next {
     list-style-type: disclosure-open;
   }
 
-  /* A collapsed fence (`collapsed_fences` in config) is source the reader
-   * chose not to look at: printed only if they opened it, and then without
-   * its toggle. */
-  details.mbr-fence-collapsed:not([open]) {
+  /* A collapsed fence or region (`collapsed_fences` / `collapsed_regions`
+   * in config) is content the reader chose not to look at: it stays closed on
+   * paper, so a closed one is not printed at all, and an opened one prints
+   * without its toggle. */
+  details:is(.mbr-fence-collapsed, .mbr-region-collapsed):not([open]) {
     display: none;
   }
 
-  details.mbr-fence-collapsed > summary {
+  details:is(.mbr-fence-collapsed, .mbr-region-collapsed) > summary {
     display: none;
   }
 
@@ -4102,20 +4103,21 @@ mbr-not-found-suggestions {
   color: var(--pico-muted-color);
 }
 
-/* A fence folded by `collapsed_fences` (crates/mbr-core/src/fences.rs): a
- * quiet one-line toggle, so the content after it reads first. A native
- * `<summary>`, so it is focusable and opens with Enter or Space. */
-details.mbr-fence-collapsed {
+/* A fence or region folded by `collapsed_fences` / `collapsed_regions`
+ * (crates/mbr-core/src/fences.rs): a quiet one-line toggle, so the content
+ * around it reads first. A native `<summary>`, so it is focusable and opens
+ * with Enter or Space. */
+details:is(.mbr-fence-collapsed, .mbr-region-collapsed) {
   margin-bottom: var(--pico-spacing);
   border-bottom: none;
 }
 
-details.mbr-fence-collapsed > summary {
+details:is(.mbr-fence-collapsed, .mbr-region-collapsed) > summary {
   font-size: 0.875em;
   color: var(--pico-muted-color);
 }
 
-details.mbr-fence-collapsed[open] > summary {
+details:is(.mbr-fence-collapsed, .mbr-region-collapsed)[open] > summary {
   margin-bottom: calc(var(--pico-spacing) * 0.5);
 }
 

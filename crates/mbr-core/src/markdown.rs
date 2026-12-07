@@ -2323,7 +2323,7 @@ fn finish_render(
     // Pass 3 (optional): highlight TK/TODO/FIXME/XXX. Off by default in build
     // mode. It also re-keys `block_lines` onto its own output; skipping it
     // leaves the pass-1 keying, which is correct because passes 1 and 2 are 1:1.
-    let processed_events = match &marker_rule {
+    let mut processed_events = match &marker_rule {
         Some(rule) => mark_incomplete_blocks(processed_events, rule, &text_lines, &mut block_lines),
         None => processed_events,
     };
@@ -2335,6 +2335,14 @@ fn finish_render(
     } else {
         note_type_of(&state.metadata_parsed)
     };
+    // Collapsed regions between marker comments, and the raw-HTML policy for
+    // any marker that does not bound one (crate::fences).
+    resolve_region_markers(
+        &mut processed_events,
+        &fences,
+        note_type.as_deref(),
+        raw_html,
+    );
     let html_config = crate::html::HtmlConfig {
         enable_math_fences: math_fences,
         fences,
@@ -2355,6 +2363,117 @@ fn finish_render(
         headings,
         has_h1,
     )
+}
+
+/// The marker-comment HTML blocks of `events` (`Start(HtmlBlock)`, the
+/// comment, `End(HtmlBlock)`), by index of the comment and its name.
+fn marker_blocks(events: &[Event<'_>]) -> Vec<(usize, String)> {
+    events
+        .windows(3)
+        .enumerate()
+        .filter_map(|(i, window)| match window {
+            [
+                Event::Start(Tag::HtmlBlock),
+                Event::Html(html),
+                Event::End(TagEnd::HtmlBlock),
+            ] => crate::fences::marker_name(html).map(|name| (i + 1, name.to_string())),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Whether the events strictly between two markers are whole blocks at one
+/// level: every `Start` closed by its `End` inside, none closing an element
+/// opened before, and no top-level `---` (which would end the `<section>`
+/// inside the `<details>`).
+fn encloses_whole_blocks(events: &[Event<'_>]) -> bool {
+    let mut depth: usize = 0;
+    for event in events {
+        match event {
+            Event::Start(_) => depth += 1,
+            Event::End(_) => match depth.checked_sub(1) {
+                Some(d) => depth = d,
+                None => return false,
+            },
+            Event::Rule if depth == 0 => return false,
+            _ => {}
+        }
+    }
+    depth == 0
+}
+
+/// Turns each properly enclosed collapsed region (crate::fences) into a
+/// closed `<details>`, by rewriting its two marker comments in place (the
+/// event count is unchanged, so source-line keys stay aligned). A marker
+/// that bounds no region — another note type, no partner, nested in a region
+/// of the same kind, or not enclosing whole blocks — gets exactly what the
+/// raw-HTML policy would have made of it: kept (passthrough), else nothing
+/// (sanitize drops a comment; escape shows no comment text).
+fn resolve_region_markers(
+    events: &mut [Event<'_>],
+    fences: &crate::fences::FenceRules,
+    note_type: Option<&str>,
+    raw_html: crate::raw_html::RawHtmlPolicy,
+) {
+    let markers = marker_blocks(events);
+    if markers.is_empty() {
+        return;
+    }
+    let regions: Vec<&crate::fences::CollapsedRegion> = fences.regions_for(note_type).collect();
+    let mut used = vec![false; markers.len()];
+    for region in &regions {
+        // This region's markers in order. A group runs from a start at depth
+        // 0 back to depth 0; only a group of exactly one start and one end
+        // is a region. Deeper groups (nested), a stray end and an
+        // unterminated start collapse nothing.
+        let mut group: Vec<usize> = Vec::new();
+        let mut depth: usize = 0;
+        for (index, (_, name)) in markers.iter().enumerate() {
+            if used[index] {
+                continue;
+            }
+            if *name == region.start {
+                depth += 1;
+                group.push(index);
+            } else if *name == region.end && depth > 0 {
+                depth -= 1;
+                group.push(index);
+                if depth == 0 {
+                    if let [open, close] = group[..] {
+                        let (start, end) = (markers[open].0, markers[close].0);
+                        if encloses_whole_blocks(&events[start + 2..end - 1]) {
+                            let summary = pulldown_cmark_escape_text(region.summary_text());
+                            events[start] = Event::Html(CowStr::from(format!(
+                                "<details class=\"mbr-region-collapsed\"><summary>{summary}</summary>\n"
+                            )));
+                            events[end] = Event::Html(CowStr::from("</details>\n"));
+                            used[open] = true;
+                            used[close] = true;
+                        }
+                    }
+                    group.clear();
+                }
+            }
+        }
+    }
+    if raw_html == crate::raw_html::RawHtmlPolicy::Passthrough {
+        return;
+    }
+    // Sanitize drops a comment and Escape shows nothing of one
+    // (`raw_html::escape_fragment`), so a lone marker block was nothing.
+    for (index, (at, _)) in markers.iter().enumerate() {
+        if !used[index] {
+            events[*at] = Event::Html(CowStr::Borrowed(""));
+        }
+    }
+}
+
+/// `text` escaped for HTML element content.
+fn pulldown_cmark_escape_text(text: &str) -> String {
+    let mut escaped = String::with_capacity(text.len());
+    // Writing to a String cannot fail.
+    let _ = pulldown_cmark_escape::escape_html_body_text(&mut escaped, text);
+    escaped
 }
 
 /// A note's `type:` from its parsed frontmatter, trimmed; `None` when it has
@@ -7735,6 +7854,146 @@ https://gist.github.com/rpinna/b97f8505940f255e8ebbd9a17c76f3ea
             "{html}"
         );
         assert!(!html.contains("x;y"), "{html}");
+    }
+
+    /// Renders with the default collapsed regions (and no other rules).
+    fn render_regions(source: &str, policy: crate::raw_html::RawHtmlPolicy) -> String {
+        let root = Path::new("/nonexistent-mbr-test-root");
+        render_str(
+            source,
+            &root.join("note.md"),
+            RenderOptions {
+                raw_html: policy,
+                fences: crate::fences::FenceRules::NONE
+                    .with_regions(&crate::fences::default_collapsed_regions()),
+                ..plain_options(root, true)
+            },
+        )
+        .unwrap()
+        .html
+    }
+
+    /// The same source rendered with no region rules: what it rendered as
+    /// before collapsed regions existed.
+    fn render_without_regions(source: &str, policy: crate::raw_html::RawHtmlPolicy) -> String {
+        let root = Path::new("/nonexistent-mbr-test-root");
+        render_str(
+            source,
+            &root.join("note.md"),
+            RenderOptions {
+                raw_html: policy,
+                ..plain_options(root, true)
+            },
+        )
+        .unwrap()
+        .html
+    }
+
+    const DATA_REGION: &str = "Spending by month.\n\n<!-- ledgeline-report:data -->\n| Month | Total |\n|---|---|\n| Jan | 10 |\n<!-- /ledgeline-report:data -->\n\n![chart](chart.svg)\n";
+
+    #[test]
+    fn a_data_region_on_a_report_note_is_collapsed() {
+        use crate::raw_html::RawHtmlPolicy::*;
+        for policy in [Passthrough, Sanitize, Escape] {
+            let html = render_regions(&format!("---\ntype: report\n---\n{DATA_REGION}"), policy);
+            let open = html
+                .find("<details class=\"mbr-region-collapsed\"><summary>Show data</summary>\n")
+                .unwrap_or_else(|| panic!("{policy:?}: {html}"));
+            let close = html.find("</details>").expect("closed");
+            let table = html.find("<table>").expect("the table");
+            assert!(open < table && table < close, "{policy:?}: {html}");
+            // The chart after it stays visible, and so does the prose before.
+            assert!(html[close..].contains("<img"), "{policy:?}: {html}");
+            assert!(html[..open].contains("Spending by month."));
+            assert!(
+                !html.contains("ledgeline-report:data"),
+                "{policy:?}: {html}"
+            );
+        }
+    }
+
+    #[test]
+    fn data_regions_render_as_before_where_they_do_not_apply() {
+        use crate::raw_html::RawHtmlPolicy::*;
+        let cases = [
+            // Another note type, and no type at all.
+            format!("---\ntype: note\n---\n{DATA_REGION}"),
+            DATA_REGION.to_string(),
+            // No end marker.
+            "---\ntype: report\n---\n<!-- ledgeline-report:data -->\n| a |\n|---|\n| 1 |\n".to_string(),
+            // A stray end marker.
+            "---\ntype: report\n---\n| a |\n|---|\n| 1 |\n<!-- /ledgeline-report:data -->\n".to_string(),
+            // Nested regions of the same kind: nothing collapses.
+            "---\ntype: report\n---\n<!-- ledgeline-report:data -->\n\nA\n\n<!-- ledgeline-report:data -->\n\nB\n\n<!-- /ledgeline-report:data -->\n\nC\n\n<!-- /ledgeline-report:data -->\n".to_string(),
+            // Across a section break.
+            "---\ntype: report\n---\n<!-- ledgeline-report:data -->\n\nA\n\n---\n\nB\n\n<!-- /ledgeline-report:data -->\n".to_string(),
+            // Markers at different levels (one inside a list).
+            "---\ntype: report\n---\n- <!-- ledgeline-report:data -->\n\n  x\n\n<!-- /ledgeline-report:data -->\n".to_string(),
+            // A table with no markers.
+            "---\ntype: report\n---\n| a |\n|---|\n| 1 |\n".to_string(),
+        ];
+        for source in &cases {
+            for policy in [Passthrough, Sanitize, Escape] {
+                let html = render_regions(source, policy);
+                assert!(
+                    !html.contains("mbr-region-collapsed"),
+                    "{policy:?} {source:?}: {html}"
+                );
+                assert_eq!(
+                    html,
+                    render_without_regions(source, policy),
+                    "{policy:?} {source:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_stray_marker_under_sanitize_or_escape_is_nothing_as_before() {
+        use crate::raw_html::RawHtmlPolicy::*;
+        // Before regions, these policies dropped a comment-only block whole.
+        for policy in [Sanitize, Escape] {
+            let with = render_regions("A\n\n<!-- /ledgeline-report:data -->\n\nB\n", policy);
+            let without = render_regions("A\n\nB\n", policy);
+            assert_eq!(with, without, "{policy:?}");
+        }
+        // Passthrough keeps the comment, as it always did.
+        let kept = render_regions("A\n\n<!-- ledgeline-report:data -->\n\nB\n", Passthrough);
+        assert!(kept.contains("<!-- ledgeline-report:data -->"), "{kept}");
+    }
+
+    #[test]
+    fn two_regions_and_a_custom_summary() {
+        let root = Path::new("/nonexistent-mbr-test-root");
+        let regions = [crate::fences::CollapsedRegion {
+            start: "raw".into(),
+            end: "/raw".into(),
+            summary: Some("Raw <numbers>".into()),
+            note_types: vec![],
+        }];
+        let html = render_str(
+            "<!-- raw -->\n\nOne\n\n<!-- /raw -->\n\nMiddle\n\n<!-- raw -->\n\nTwo\n\n<!-- /raw -->\n",
+            &root.join("note.md"),
+            RenderOptions {
+                fences: crate::fences::FenceRules::NONE.with_regions(&regions),
+                ..plain_options(root, true)
+            },
+        )
+        .unwrap()
+        .html;
+        assert_eq!(
+            html.matches(
+                "<details class=\"mbr-region-collapsed\"><summary>Raw &lt;numbers&gt;</summary>"
+            )
+            .count(),
+            2,
+            "{html}"
+        );
+        let middle = html.find("Middle").unwrap();
+        assert!(
+            html[..middle].ends_with("</details>\n<p>") || html[..middle].contains("</details>")
+        );
+        assert!(!html[middle..html.find("Two").unwrap()].contains("</details>"));
     }
 
     #[test]
