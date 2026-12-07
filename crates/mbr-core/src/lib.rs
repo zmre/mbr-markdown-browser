@@ -61,6 +61,7 @@ pub mod embedded_hljs;
 pub mod embedded_katex;
 pub mod embedded_pico;
 pub mod errors;
+pub mod fences;
 pub mod flashcards;
 pub mod frontmatter;
 pub mod frontmatter_links;

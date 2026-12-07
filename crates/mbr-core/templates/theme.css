@@ -3467,6 +3467,17 @@ main li.mbr-agenda-next {
     list-style-type: disclosure-open;
   }
 
+  /* A collapsed fence (`collapsed_fences` in config) is source the reader
+   * chose not to look at: printed only if they opened it, and then without
+   * its toggle. */
+  details.mbr-fence-collapsed:not([open]) {
+    display: none;
+  }
+
+  details.mbr-fence-collapsed > summary {
+    display: none;
+  }
+
   /* Oembed link cards clamp the description to 200px and clip what does not
    * fit. There is nothing to clip *for* on paper. */
   .mbr-social-link-box {
@@ -4089,4 +4100,21 @@ mbr-not-found-suggestions {
 
 .mbr-not-found-where {
   color: var(--pico-muted-color);
+}
+
+/* A fence folded by `collapsed_fences` (crates/mbr-core/src/fences.rs): a
+ * quiet one-line toggle, so the content after it reads first. A native
+ * `<summary>`, so it is focusable and opens with Enter or Space. */
+details.mbr-fence-collapsed {
+  margin-bottom: var(--pico-spacing);
+  border-bottom: none;
+}
+
+details.mbr-fence-collapsed > summary {
+  font-size: 0.875em;
+  color: var(--pico-muted-color);
+}
+
+details.mbr-fence-collapsed[open] > summary {
+  margin-bottom: calc(var(--pico-spacing) * 0.5);
 }

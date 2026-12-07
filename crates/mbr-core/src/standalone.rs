@@ -53,6 +53,8 @@ pub struct Renderer {
     vault: LocalVault,
     exempt_hidden_dirs: Vec<VaultPath>,
     valid_tag_sources: HashSet<String>,
+    /// `claimed_languages` and `collapsed_fences`, built once.
+    fences: crate::fences::FenceRules,
     relation_registry: RelationTypeRegistry,
     calendar: CalendarChrome,
     /// Written by [`Self::render_file`]'s OpenGraph fetches, read by
@@ -81,6 +83,7 @@ impl Renderer {
                 .filter_map(|dir| VaultPath::from_relative_native(dir).ok())
                 .collect(),
             valid_tag_sources: crate::config::tag_sources_to_set(&config.tag_sources),
+            fences: config.fence_rules(),
             relation_registry: RelationTypeRegistry::from_types(&config.relationship_types),
             calendar: CalendarChrome::new(&config.calendar),
             oembed_cache: Arc::new(OembedCache::new(config.oembed_cache_size)),
@@ -252,6 +255,7 @@ impl Renderer {
             wikilink_index: self.wikilink_index.clone(),
             math_fences: true,
             raw_html: self.config.raw_html,
+            fences: self.fences.clone(),
         }
     }
 

@@ -41,6 +41,9 @@
           elsewhere). mbr-slides.ts merges them over its built-in defaults
         - calendar: config.toml's [calendar] table (periodic notes, the d / [ / ]
           keys, the companion); `{}` on pages rendered without it
+        - pageShortcuts: false when an embedding app owns the keyboard
+          (ServerConfig::page_shortcuts); mbr's page-level single-key
+          shortcuts then do nothing. A function, so frontmatter can't set it
         `calendar_companion` (the server's flag, the same as
         body.mbr-has-companion) asks the bootstrap for its pre-paint check of a
         dismissed docked daily-note companion: only a page with the column. -#}
@@ -60,6 +63,7 @@
         "slides": {{ slides_config | default(value="{}") | safe }},
         "slidesPage": {{ slides_page | default(value="{}") | safe }},
         "calendar": {{ calendar_config | default(value="{}") | safe }},
+        "pageShortcuts": {{ page_shortcuts() }},
         "repoId": "{{ repo_id | default(value='') | safe }}"
       }}</script>
     <script src="{{ asset_base }}mbr-bootstrap.js"{% if calendar_companion %} data-mbr-companion-prepaint{% endif %}></script>{#

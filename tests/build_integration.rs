@@ -4304,3 +4304,35 @@ async fn test_build_honours_raw_html_policy() {
     assert!(!html.contains("alert('x')"), "{html}");
     assert!(html.contains("<kbd>Ctrl</kbd>"), "{html}");
 }
+
+/// `collapsed_fences` (default: `ledgeline-report` on `type: report`) and
+/// `claimed_languages` apply to static builds too: `<details>` needs no script.
+#[tokio::test]
+async fn test_build_collapses_and_claims_fences() {
+    let repo = TestRepo::new();
+    repo.create_markdown(
+        "report.md",
+        "---\ntype: report\n---\n# R\n\n```ledgeline-report\nbalance\n```\n\nAfter.\n",
+    );
+    let config = mbr::Config {
+        root_dir: repo.path().to_path_buf(),
+        claimed_languages: vec!["ledgeline-report".to_string()],
+        ..Default::default()
+    };
+    let output_dir = repo.path().join("build");
+    mbr::build::Builder::new(config, output_dir.clone())
+        .expect("builder")
+        .build()
+        .await
+        .expect("build");
+
+    let html = fs::read_to_string(output_dir.join("report").join("index.html")).unwrap();
+    assert!(
+        html.contains(
+            "<details class=\"mbr-fence-collapsed\"><summary>Show query</summary>\
+             <pre data-mbr-claimed=\"ledgeline-report\"><code class=\"language-ledgeline-report\">balance\n</code></pre></details>"
+        ),
+        "{html}"
+    );
+    assert!(html.contains("<p>After.</p>"));
+}

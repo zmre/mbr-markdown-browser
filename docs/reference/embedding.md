@@ -157,6 +157,53 @@ reload does. If the new server cannot be built (a theme value is refused), it
 returns the `ServerError`, the current server keeps serving and no page
 reloads.
 
+## Claimed fence languages
+
+An app that draws some fenced blocks itself (a chart from a query, say) lists
+their languages in `ServerConfig::claimed_languages` (or a repository lists
+them in `.mbr/config.toml`'s `claimed_languages`):
+
+```rust
+server_config.claimed_languages.push("ledgeline-report".into());
+```
+
+A fence in a claimed language renders as
+
+```html
+<pre data-mbr-claimed="ledgeline-report"><code class="language-ledgeline-report">…</code></pre>
+```
+
+and mbr leaves it alone: highlight.js neither highlights it nor loads a
+language for it, and it is never treated as mermaid or display math, whatever
+its language. Find the blocks with `pre[data-mbr-claimed]` from a script in
+`extra_head_html` and replace or decorate them. The match is on the fence's
+first word, exactly.
+
+A claimed fence can also be [collapsed](../markdown/code/#collapsed-code-blocks)
+(`ServerConfig::collapsed_fences`): then the same `<pre>` is inside the
+`<details class="mbr-fence-collapsed">`.
+
+## Page shortcuts
+
+mbr binds single keys on every page (`/`, `e`, `f`, `j`/`k`, `g g`, … see
+[Keyboard Shortcuts](keyboard-shortcuts/)). An app that owns the keyboard sets
+`ServerConfig::page_shortcuts = false`. Pages then publish
+`__MBR_CONFIG__.pageShortcuts: false` and mbr's page-level key handler does
+nothing. Keys inside mbr's own panels once open (search, the info panel, the
+task browser, the flashcard deck) and Reveal.js's keys while slides play keep
+working, as does `Esc`.
+
+The reading actions stay available for the keys the app keeps, as functions on
+`window.mbr`:
+
+| Function | Does |
+|----------|------|
+| `mbr.scrollLine(n)` | Scroll `n` lines (negative: up) |
+| `mbr.scrollHalfPage(n)` | Scroll `n` half pages |
+| `mbr.scrollPage(n)` | Scroll `n` pages |
+| `mbr.scrollToTop()` | Scroll to the top |
+| `mbr.scrollToBottom()` | Scroll to the bottom |
+
 ## Serving notes written by someone else
 
 mbr's pages are served from your origin. A note or an `.html` file in the

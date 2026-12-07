@@ -798,6 +798,7 @@ impl QuickLookTarget {
                 // highlighted code block: readable TeX, not an unstyled div.
                 math_fences: false,
                 raw_html: config.raw_html,
+                fences: config.fence_rules(),
             },
         )
         .map_err(|e| QuickLookError::MarkdownRenderError {

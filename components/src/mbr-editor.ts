@@ -1,7 +1,7 @@
 import { LitElement, html, css, nothing, type TemplateResult } from 'lit';
 import { customElement, state } from 'lit/decorators.js';
 import { getTagSources, isEditEnabled, refreshMediaNav, subscribeMediaNav } from './shared.js';
-import { isInputTarget, isModalOpen, isPresentationPlaying } from './mbr-keys.js';
+import { arePageShortcutsEnabled, isInputTarget, isModalOpen, isPresentationPlaying } from './mbr-keys.js';
 import {
   getEditToken,
   isEditTokenRequired,
@@ -173,7 +173,8 @@ export class MbrEditorElement extends LitElement {
       !isModalOpen() &&
       // A playing slide deck covers the page; the panel would open unseen
       // behind it and keep the keyboard.
-      !isPresentationPlaying()
+      !isPresentationPlaying() &&
+      arePageShortcutsEnabled()
     ) {
       e.preventDefault();
       void this._open();

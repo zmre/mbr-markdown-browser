@@ -39,7 +39,7 @@
 import { LitElement, css, html, nothing, type TemplateResult } from 'lit'
 import { customElement, state } from 'lit/decorators.js'
 import { getCalendarConfig, getCanonicalPath, getRepoId, getTagSources, isTasksEnabled, resolveUrl, siteNav } from './shared.js'
-import { isInputTarget, isModalOpen, isPresentationPlaying } from './mbr-keys.js'
+import { arePageShortcutsEnabled, isInputTarget, isModalOpen, isPresentationPlaying } from './mbr-keys.js'
 import { scheduleIdleTask, waitForDom } from './dynamic-loader.js'
 import { FAB_CSS, PlayFabController } from './fab.js'
 import { icon, iconCalendarDays } from './icons.ts'
@@ -331,6 +331,7 @@ export class MbrCalendarElement extends LitElement implements MbrOverlay {
   /** `c` opens the overlay over all notes; `C` (Shift+c) toggles the companion. */
   private _handleKeydown = (e: KeyboardEvent): void => {
     if (e.ctrlKey || e.metaKey || e.altKey || e.repeat) return
+    if (!arePageShortcutsEnabled()) return
     if (e.key === 'c' && !e.shiftKey) {
       if (isInputTarget(e) || isPresentationPlaying() || isModalOpen()) return
       e.preventDefault()

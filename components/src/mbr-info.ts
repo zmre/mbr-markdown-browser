@@ -25,7 +25,7 @@ import { safeHref } from './safe-href.js';
 import { isOutsideLinkTarget } from './link-kinds.ts';
 import { isCardKey } from './contact-meta.js';
 import { frontmatterLinksOf, linkedValueParts, type FrontmatterLinks } from './frontmatter-links.ts';
-import { isInputTarget, isMacPlatform, isPresentationPlaying } from './mbr-keys.js';
+import { arePageShortcutsEnabled, isInputTarget, isMacPlatform, isPresentationPlaying } from './mbr-keys.js';
 import type { MbrOverlay } from './overlay.js';
 import { panelScrollAmount } from './panel-scroll.js';
 import { showToast } from './toast.js';
@@ -289,7 +289,14 @@ export class MbrInfoElement extends LitElement implements MbrOverlay {
     // accelerator in GUI mode, and the real browser's find-next in server
     // mode. Same guard `mbr-keys.ts` uses. Not while a slide deck plays: the
     // panel would open behind it. `toLowerCase`: with Shift held, `key` is `G`.
-    if (e.ctrlKey && !e.metaKey && !e.altKey && e.key.toLowerCase() === 'g' && !isPresentationPlaying()) {
+    if (
+      e.ctrlKey &&
+      !e.metaKey &&
+      !e.altKey &&
+      e.key.toLowerCase() === 'g' &&
+      !isPresentationPlaying() &&
+      arePageShortcutsEnabled()
+    ) {
       e.preventDefault();
       if (e.shiftKey) {
         void this.openGraph();

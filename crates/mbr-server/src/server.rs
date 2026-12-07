@@ -1578,6 +1578,25 @@ pub struct ServerConfig {
     /// lower its choice uses
     /// [`mbr_core::raw_html::RawHtmlPolicy::strictest`].
     pub raw_html: mbr_core::raw_html::RawHtmlPolicy,
+    /// Fence languages the embedding app renders itself: such a fence is
+    /// `<pre data-mbr-claimed="LANG"><code class="language-LANG">`, and mbr
+    /// neither highlights it nor treats it as mermaid or math (see
+    /// [`mbr_core::fences`]). [`ServerConfig::from`] takes
+    /// `claimed_languages` from the configuration; an app adds its own.
+    pub claimed_languages: Vec<String>,
+    /// Fences rendered folded in `<details class="mbr-fence-collapsed">`, by
+    /// language and note `type:` (see [`mbr_core::fences`]).
+    /// [`ServerConfig::from`] takes `collapsed_fences` from the
+    /// configuration (default: `ledgeline-report` on `type: report`).
+    pub collapsed_fences: Vec<mbr_core::fences::CollapsedFence>,
+    /// Whether mbr's page-level single-key shortcuts (`/`, `e`, `j`/`k`,
+    /// `g g`, …) are on. `true` (the default, and what
+    /// [`ServerConfig::from`] gives) keeps them; an embedding app that owns
+    /// the keyboard sets `false`, and pages publish it as
+    /// `__MBR_CONFIG__.pageShortcuts`. Keys inside mbr's panels and Reveal's
+    /// slide keys work either way; the reading actions stay callable as
+    /// `window.mbr.scroll*`.
+    pub page_shortcuts: bool,
 }
 
 /// The repository storage an embedding app hands the server.
@@ -1676,6 +1695,9 @@ impl From<&mbr_core::config::Config> for ServerConfig {
             theme_vars: std::collections::BTreeMap::new(),
             content_security_policy: config.content_security_policy.clone(),
             raw_html: config.raw_html,
+            claimed_languages: config.claimed_languages.clone(),
+            collapsed_fences: config.collapsed_fences.clone(),
+            page_shortcuts: true,
         }
     }
 }
@@ -1953,6 +1975,8 @@ pub struct ServerState {
     pub mark_incomplete: bool,
     /// Marker strings used by the incomplete-block highlighter.
     pub incomplete_markers: Vec<String>,
+    /// Claimed fence languages and collapsed fences, for page renders.
+    pub fences: mbr_core::fences::FenceRules,
     /// Whether the task browser (`POST /.mbr/tasks`) is enabled.
     pub tasks_enabled: bool,
     /// Whether block elements carry `data-mbr-line` source lines.
@@ -2584,7 +2608,11 @@ impl Server {
             theme_vars,
             content_security_policy,
             raw_html,
+            claimed_languages,
+            collapsed_fences,
+            page_shortcuts,
         } = config;
+        let fences = mbr_core::fences::FenceRules::new(&claimed_languages, &collapsed_fences);
         let host_head =
             mbr_core::host_head::HostHead::new(extra_head_html.as_deref(), &theme_vars)?;
         let csp_headers = crate::csp::CspHeaders::new(&content_security_policy)?;
@@ -2642,6 +2670,7 @@ impl Server {
         let templates = templates::Templates::new(base_dir.as_path(), template_folder.as_deref())
             .map_err(ServerError::TemplateInit)?
             .with_host_head(host_head)
+            .with_page_shortcuts(page_shortcuts)
             .with_output_limit(template_output_max_bytes);
 
         let is_embedded = embedded.is_some();
@@ -3083,6 +3112,7 @@ impl Server {
             title_suffix,
             mark_incomplete,
             incomplete_markers,
+            fences,
             tasks_enabled,
             review_enabled,
             tasks_stamp_done,
@@ -8166,6 +8196,7 @@ impl Server {
                 wikilink_index: Some(config.repo.wikilink_index.clone()),
                 math_fences: true,
                 raw_html: config.raw_html,
+                fences: config.fences.clone(),
             },
         )
         .await

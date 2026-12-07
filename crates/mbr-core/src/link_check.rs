@@ -533,6 +533,7 @@ impl LinkChecker {
                 wikilink_index: Some(Arc::clone(&wikilink_index)),
                 math_fences: true,
                 raw_html: crate::raw_html::RawHtmlPolicy::Passthrough,
+                fences: crate::fences::FenceRules::NONE,
             },
         ) {
             Ok(rendered) => rendered,

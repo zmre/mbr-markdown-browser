@@ -3,7 +3,7 @@ import { customElement, state } from 'lit/decorators.js'
 import { getCalendarConfig, getTasksDefaultInclude, isEditEnabled, isTasksEnabled, resolveUrl } from './shared.js'
 import { loadCalendarChunk } from './calendar-chunk.js'
 import { resolveWeekStart } from './calendar/month-grid.js'
-import { isInputTarget, isModalOpen, isPresentationPlaying } from './mbr-keys.js'
+import { arePageShortcutsEnabled, isInputTarget, isModalOpen, isPresentationPlaying } from './mbr-keys.js'
 import { getMbrAssetBase } from './dynamic-loader.js'
 import { currentDocumentPath, syncDocumentTask, toggleTask } from './task-toggle.js'
 import type { MbrOverlay } from './overlay.js'
@@ -155,7 +155,8 @@ export class MbrTasksElement extends LitElement implements MbrOverlay {
       !isModalOpen() &&
       // A playing slide deck covers the page; the panel would open unseen
       // behind it and keep the keyboard.
-      !isPresentationPlaying()
+      !isPresentationPlaying() &&
+      arePageShortcutsEnabled()
     ) {
       e.preventDefault()
       void this._open()

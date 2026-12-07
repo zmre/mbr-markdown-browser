@@ -22,6 +22,9 @@ pub struct Templates {
     /// What `host_head()` renders on every page ([`Self::with_host_head`]),
     /// kept so a [`Self::reload`] registers it again.
     host_head: Option<HostHead>,
+    /// What `page_shortcuts()` returns on every page
+    /// ([`Self::with_page_shortcuts`]), kept for [`Self::reload`].
+    page_shortcuts: bool,
     /// The most bytes one rendered page may have ([`Self::with_output_limit`]).
     output_limit: usize,
     /// Page-template renders stopped for their cost, refused at once until
@@ -169,12 +172,13 @@ impl Templates {
             root_path.join(".mbr")
         };
 
-        let tera = Self::load_tera(&template_path, None)?;
+        let tera = Self::load_tera(&template_path, None, true)?;
 
         Ok(Templates {
             tera: Arc::new(RwLock::new(tera)),
             template_path,
             host_head: None,
+            page_shortcuts: true,
             output_limit: DEFAULT_TEMPLATE_OUTPUT_MAX_BYTES,
             cost_failures: Arc::default(),
         })
@@ -206,6 +210,18 @@ impl Templates {
         self
     }
 
+    /// Makes `page_shortcuts()` return `enabled` on every page these
+    /// templates render: whether mbr's page-level single-key shortcuts are
+    /// on (`__MBR_CONFIG__.pageShortcuts`; an embedding app's
+    /// `ServerConfig::page_shortcuts`). `true` without this call. Survives
+    /// [`Self::reload`].
+    #[must_use]
+    pub fn with_page_shortcuts(mut self, enabled: bool) -> Self {
+        register_page_shortcuts(&mut self.tera.write(), enabled);
+        self.page_shortcuts = enabled;
+        self
+    }
+
     /// Load Tera templates from the given path, with fallback to compiled defaults.
     ///
     /// The compiled-in defaults and the user's `.html` files are added as one
@@ -219,6 +235,7 @@ impl Templates {
     fn load_tera(
         template_path: &Path,
         host_head: Option<&HostHead>,
+        page_shortcuts: bool,
     ) -> Result<Tera, TemplateError> {
         let user = collect_user_templates(template_path);
 
@@ -227,6 +244,7 @@ impl Templates {
         // function or filter it does not know yet.
         register_template_helpers(&mut tera);
         register_host_head(&mut tera, host_head);
+        register_page_shortcuts(&mut tera, page_shortcuts);
 
         let whole_set = DEFAULT_TEMPLATES
             .iter()
@@ -270,7 +288,11 @@ impl Templates {
     /// Reload all templates from disk. Call this when template files change.
     pub fn reload(&self) -> Result<(), TemplateError> {
         tracing::info!("Reloading templates from {:?}", self.template_path);
-        let new_tera = Self::load_tera(&self.template_path, self.host_head.as_ref())?;
+        let new_tera = Self::load_tera(
+            &self.template_path,
+            self.host_head.as_ref(),
+            self.page_shortcuts,
+        )?;
         *self.tera.write() = new_tera;
         tracing::debug!("Templates reloaded successfully");
         Ok(())
@@ -908,7 +930,20 @@ pub fn register_template_helpers(tera: &mut Tera) {
     tera.register_function("icon", crate::icons::icon_function);
     tera.register_function("url", url_function);
     register_host_head(tera, None);
+    register_page_shortcuts(tera, true);
 }
+
+/// Registers `page_shortcuts()`, returning `enabled` (see
+/// [`Templates::with_page_shortcuts`]). A function, like `host_head()`, so a
+/// note's frontmatter cannot shadow it.
+fn register_page_shortcuts(tera: &mut Tera, enabled: bool) {
+    tera.register_function(PAGE_SHORTCUTS_FUNCTION, move |_: Kwargs, _: &State| {
+        Value::from(enabled)
+    });
+}
+
+/// The Tera function `_head.html` calls for `__MBR_CONFIG__.pageShortcuts`.
+pub const PAGE_SHORTCUTS_FUNCTION: &str = "page_shortcuts";
 
 /// Registers `host_head()`, rendering `host_head`'s markup, or nothing for
 /// `None` — so every engine has the function and `_head.html` renders the
@@ -3038,6 +3073,34 @@ mod tests {
             format!("[{THEME_STYLE}\n<meta name=x>]")
         );
         assert!(render("[{{ host_head(part=\"nope\") }}]").is_err());
+    }
+
+    #[test]
+    fn page_shortcuts_are_on_unless_turned_off_and_survive_a_reload() {
+        let tmp = tempfile::tempdir().unwrap();
+        let render = |templates: &Templates| {
+            templates
+                .render_markdown("<p>x</p>", SimpleMetadata::new(), chrome())
+                .unwrap()
+        };
+        let on = render(&Templates::new(tmp.path(), None).unwrap());
+        assert!(on.contains("\"pageShortcuts\": true"), "{on}");
+
+        let templates = Templates::new(tmp.path(), None)
+            .unwrap()
+            .with_page_shortcuts(false);
+        assert!(render(&templates).contains("\"pageShortcuts\": false"));
+        templates.reload().unwrap();
+        assert!(render(&templates).contains("\"pageShortcuts\": false"));
+
+        // A note cannot turn them back on through its frontmatter.
+        let frontmatter: SimpleMetadata = [("page_shortcuts".to_string(), json!(true))]
+            .into_iter()
+            .collect();
+        let page = templates
+            .render_markdown("<p>x</p>", frontmatter, chrome())
+            .unwrap();
+        assert!(page.contains("\"pageShortcuts\": false"), "{page}");
     }
 
     #[test]

@@ -1965,6 +1965,10 @@ pub struct RenderOptions<'a> {
     /// config). Applied to the parser's events only, never to mbr's own
     /// markup; see [`crate::raw_html`].
     pub raw_html: crate::raw_html::RawHtmlPolicy,
+    /// Claimed fence languages and collapsed fences (`claimed_languages`,
+    /// `collapsed_fences` in config; see [`crate::fences`]).
+    /// [`crate::fences::FenceRules::NONE`] changes nothing.
+    pub fences: crate::fences::FenceRules,
 }
 
 /// Rewrites the URL-valued Reveal.js background attributes of every
@@ -2283,6 +2287,7 @@ fn finish_render(
     // Read before `opts` is taken apart by pass 2.
     let math_fences = opts.math_fences;
     let raw_html = opts.raw_html;
+    let fences = opts.fences;
 
     // A gist embed is a `<script>` from gist.github.com: under a raw-HTML
     // policy that keeps an author's scripts out, a bare gist URL must not
@@ -2321,8 +2326,17 @@ fn finish_render(
         None => processed_events,
     };
 
+    // The note's `type:`, which decides which fences render collapsed. Only
+    // looked up when a rule could use it.
+    let note_type = if fences == crate::fences::FenceRules::NONE {
+        None
+    } else {
+        note_type_of(&state.metadata_parsed)
+    };
     let html_config = crate::html::HtmlConfig {
         enable_math_fences: math_fences,
+        fences,
+        note_type,
         ..crate::html::HtmlConfig::mbr_with_attrs_and_block_lines(
             section_attrs,
             block_lines.into_entries(),
@@ -2338,6 +2352,20 @@ fn finish_render(
         headings,
         has_h1,
     )
+}
+
+/// A note's `type:` from its parsed frontmatter, trimmed; `None` when it has
+/// none, it is blank or it is not a string.
+fn note_type_of(metadata: &Option<Yaml>) -> Option<String> {
+    let Some(Yaml::Hash(map)) = metadata else {
+        return None;
+    };
+    match map.get(&Yaml::String("type".to_string())) {
+        Some(Yaml::String(value)) => {
+            Some(value.trim().to_string()).filter(|value| !value.is_empty())
+        }
+        _ => None,
+    }
 }
 
 /// Renders markdown text to HTML, synchronously and without network access.
@@ -2453,6 +2481,7 @@ pub async fn render_with_cache(
         wikilink_index,
         math_fences: true,
         raw_html: crate::raw_html::RawHtmlPolicy::Passthrough,
+        fences: crate::fences::FenceRules::NONE,
     };
     render_text_with_cache(&raw_markdown_input, &file, opts).await
 }
@@ -2492,6 +2521,7 @@ pub async fn render_from_vault_with_cache(
         wikilink_index,
         math_fences: true,
         raw_html: crate::raw_html::RawHtmlPolicy::Passthrough,
+        fences: crate::fences::FenceRules::NONE,
     };
     render_text_with_cache(&raw_markdown_input, &file, opts).await
 }
@@ -3220,6 +3250,7 @@ pub fn render_sync(
             wikilink_index,
             math_fences: true,
             raw_html: crate::raw_html::RawHtmlPolicy::Passthrough,
+            fences: crate::fences::FenceRules::NONE,
         },
     )
 }
@@ -3242,6 +3273,7 @@ pub fn render_sync_from_vault(
     incomplete_markers: &[String],
     wikilink_index: Option<Arc<WikilinkIndex>>,
     raw_html: crate::raw_html::RawHtmlPolicy,
+    fences: &crate::fences::FenceRules,
 ) -> Result<MarkdownRenderResult, MarkdownError> {
     let raw_markdown_input = read_source(vault, &file)?;
     render_str(
@@ -3261,6 +3293,7 @@ pub fn render_sync_from_vault(
             wikilink_index,
             math_fences: true,
             raw_html,
+            fences: fences.clone(),
         },
     )
 }
@@ -4272,6 +4305,7 @@ mod tests {
             wikilink_index: None,
             math_fences: true,
             raw_html: crate::raw_html::RawHtmlPolicy::Passthrough,
+            fences: crate::fences::FenceRules::NONE,
         }
     }
 
@@ -7549,6 +7583,42 @@ https://gist.github.com/rpinna/b97f8505940f255e8ebbd9a17c76f3ea
     }
 
     #[test]
+    fn collapsed_fences_follow_the_frontmatter_type() {
+        let root = Path::new("/nonexistent-mbr-test-root");
+        let fences =
+            crate::fences::FenceRules::new(&[], &crate::fences::default_collapsed_fences());
+        let render = |source: &str| {
+            render_str(
+                source,
+                &root.join("note.md"),
+                RenderOptions {
+                    fences: fences.clone(),
+                    ..plain_options(root, true)
+                },
+            )
+            .unwrap()
+            .html
+        };
+        let fence = "```ledgeline-report\nbalance\n```\n";
+        for front in ["---\ntype: report\n---\n", "---\ntype: \" Report \"\n---\n"] {
+            let html = render(&format!("{front}{fence}"));
+            assert!(
+                html.contains("<details class=\"mbr-fence-collapsed\">"),
+                "{front}: {html}"
+            );
+        }
+        for front in [
+            "",
+            "---\ntype: note\n---\n",
+            "---\ntype: [report]\n---\n",
+            "---\ntitle: x\n---\n",
+        ] {
+            let html = render(&format!("{front}{fence}"));
+            assert!(!html.contains("<details"), "{front}: {html}");
+        }
+    }
+
+    #[test]
     fn math_fences_off_render_code_blocks() {
         let root = Path::new("/nonexistent-mbr-test-root");
         let html = render_str(
@@ -9923,6 +9993,7 @@ https://gist.github.com/rpinna/b97f8505940f255e8ebbd9a17c76f3ea
             &[],
             None,
             crate::raw_html::RawHtmlPolicy::Passthrough,
+            &crate::fences::FenceRules::NONE,
         )
         .expect("render through the vault");
         let source = String::from_utf8(vault.contents("docs/page.md").unwrap()).unwrap();
@@ -9943,6 +10014,7 @@ https://gist.github.com/rpinna/b97f8505940f255e8ebbd9a17c76f3ea
                 wikilink_index: None,
                 math_fences: true,
                 raw_html: crate::raw_html::RawHtmlPolicy::Passthrough,
+                fences: crate::fences::FenceRules::NONE,
             },
         )
         .unwrap();
@@ -10151,6 +10223,7 @@ mod proptests {
             wikilink_index: None,
             math_fences: true,
             raw_html: crate::raw_html::RawHtmlPolicy::Passthrough,
+            fences: crate::fences::FenceRules::NONE,
         };
         render_str(md, &root.join("note.md"), options).unwrap().html
     }
@@ -10222,6 +10295,7 @@ mod proptests {
                 wikilink_index: None,
                 math_fences: true,
                 raw_html: crate::raw_html::RawHtmlPolicy::Passthrough,
+                fences: crate::fences::FenceRules::NONE,
             };
             let file = root.join("note.md");
             let before = render_str(base, &file, options()).unwrap();
@@ -10286,6 +10360,7 @@ mod proptests {
                     wikilink_index: None,
                     math_fences: true,
                     raw_html: crate::raw_html::RawHtmlPolicy::Passthrough,
+                    fences: crate::fences::FenceRules::NONE,
                 },
             )
             .unwrap()
