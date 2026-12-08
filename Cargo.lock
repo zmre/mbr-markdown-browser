@@ -3104,7 +3104,7 @@ checksum = "4facc753ae494aeb6e3c22f839b158aebd4f9270f55cd3c79906c45476c47ab4"
 
 [[package]]
 name = "mbr-core"
-version = "0.8.1"
+version = "0.9.0"
 dependencies = [
  "aho-corasick",
  "ammonia",
@@ -3156,7 +3156,7 @@ dependencies = [
 
 [[package]]
 name = "mbr-ffi"
-version = "0.8.1"
+version = "0.9.0"
 dependencies = [
  "axum",
  "futures",
@@ -3181,7 +3181,7 @@ dependencies = [
 
 [[package]]
 name = "mbr-markdown-browser"
-version = "0.8.1"
+version = "0.9.0"
 dependencies = [
  "clap 4.6.10",
  "criterion",
@@ -3230,7 +3230,7 @@ dependencies = [
 
 [[package]]
 name = "mbr-server"
-version = "0.8.1"
+version = "0.9.0"
 dependencies = [
  "aho-corasick",
  "arc-swap",
@@ -3263,7 +3263,7 @@ dependencies = [
 
 [[package]]
 name = "mbr-ssg"
-version = "0.8.1"
+version = "0.9.0"
 dependencies = [
  "futures",
  "mbr-core",
