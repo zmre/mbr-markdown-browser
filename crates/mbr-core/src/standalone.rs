@@ -53,6 +53,8 @@ pub struct Renderer {
     vault: LocalVault,
     exempt_hidden_dirs: Vec<VaultPath>,
     valid_tag_sources: HashSet<String>,
+    /// `claimed_languages` and `collapsed_fences`, built once.
+    fences: crate::fences::FenceRules,
     relation_registry: RelationTypeRegistry,
     calendar: CalendarChrome,
     /// Written by [`Self::render_file`]'s OpenGraph fetches, read by
@@ -81,6 +83,7 @@ impl Renderer {
                 .filter_map(|dir| VaultPath::from_relative_native(dir).ok())
                 .collect(),
             valid_tag_sources: crate::config::tag_sources_to_set(&config.tag_sources),
+            fences: config.fence_rules(),
             relation_registry: RelationTypeRegistry::from_types(&config.relationship_types),
             calendar: CalendarChrome::new(&config.calendar),
             oembed_cache: Arc::new(OembedCache::new(config.oembed_cache_size)),
@@ -252,6 +255,7 @@ impl Renderer {
             wikilink_index: self.wikilink_index.clone(),
             math_fences: true,
             raw_html: self.config.raw_html,
+            fences: self.fences.clone(),
         }
     }
 
@@ -333,7 +337,10 @@ impl Renderer {
         );
 
         let page_template = match choice {
-            PageTemplateChoice::Note => match page_template::requested_template(&frontmatter) {
+            PageTemplateChoice::Note => match page_template::requested_template_unless_disabled(
+                &frontmatter,
+                &self.config.page_templates_disabled_for,
+            ) {
                 None => None,
                 Some(requested) => Some(self.resolve(absolute_path, relative_path, requested?)?),
             },
@@ -465,7 +472,12 @@ pub async fn check_page_template(
         // Unreadable: the export reports it in its own terms.
         return Ok(());
     };
-    if page_template::requested_template(&metadata.metadata).is_none() {
+    if page_template::requested_template_unless_disabled(
+        &metadata.metadata,
+        &config.page_templates_disabled_for,
+    )
+    .is_none()
+    {
         return Ok(());
     }
     let label = crate::url_path::path_to_url(&relative);

@@ -294,3 +294,126 @@ async fn config_reports_the_applied_configuration() {
     live.reload().await;
     assert_eq!(paper(live.config().await).as_deref(), Some("legal"));
 }
+
+/// A live server whose host colour is `colour`'s value each time a server is
+/// built, as an embedding app with a theme setting would.
+async fn customized(root: &Path, colour: Arc<std::sync::Mutex<String>>) -> Arc<LiveServer> {
+    let root = root.canonicalize().unwrap();
+    let reader_root = root.clone();
+    let read_config: ConfigReader = Arc::new(move || Config::read_at_root(&reader_root));
+    let config = read_config().expect("initial configuration");
+    let customize: ServerCustomizer = Arc::new(move |mut server_config: ServerConfig| {
+        let colour = colour.lock().unwrap().clone();
+        server_config
+            .theme_vars
+            .insert("--pico-primary".to_string(), colour);
+        server_config.extra_head_html = Some("<meta name=\"host\" content=\"app\">".to_string());
+        server_config
+    });
+    let live = LiveServer::init_with(config, false, read_config, customize).expect("init");
+    live.current().repo().wait_for_media().await;
+    live
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn host_customization_survives_a_configuration_reload() {
+    let dir = repo("title_prefix = \"Before: \"\n");
+    let colour = Arc::new(std::sync::Mutex::new("red".to_string()));
+    let live = customized(dir.path(), colour).await;
+    let router = live.router();
+    let html = page(&router).await;
+    assert!(html.contains("--pico-primary: red !important"), "{html}");
+    assert!(html.contains("<meta name=\"host\" content=\"app\">"));
+
+    write_config(dir.path(), "title_prefix = \"After: \"\n");
+    assert_eq!(live.reload().await, ReloadOutcome::Applied);
+    let html = page(&router).await;
+    assert!(html.contains("After: "));
+    assert!(html.contains("--pico-primary: red !important"), "{html}");
+    assert!(html.contains("<meta name=\"host\" content=\"app\">"));
+
+    // A broken file is reported, and the host's settings stay.
+    write_config(dir.path(), "title_prefix = [unclosed\n");
+    assert!(matches!(
+        live.reload().await,
+        ReloadOutcome::Rejected { .. }
+    ));
+    assert!(
+        page(&router)
+            .await
+            .contains("--pico-primary: red !important")
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn rebuild_reruns_the_customizer_and_tells_pages() {
+    let dir = repo("title_prefix = \"Kept: \"\n");
+    let colour = Arc::new(std::sync::Mutex::new("red".to_string()));
+    let live = customized(dir.path(), Arc::clone(&colour)).await;
+    let router = live.router();
+    let before = live.current();
+    let mut pages = before.file_changes().subscribe();
+
+    *colour.lock().unwrap() = "blue".to_string();
+    live.rebuild().await.expect("rebuilt");
+
+    let html = page(&router).await;
+    assert!(html.contains("--pico-primary: blue !important"), "{html}");
+    assert!(html.contains("Kept: "), "same configuration");
+    let after = live.current();
+    assert!(!Arc::ptr_eq(&before, &after), "a new server");
+    assert!(Arc::ptr_eq(before.repo(), after.repo()), "same index");
+    assert!(before.file_changes().same_channel(after.file_changes()));
+    assert_eq!(before.port, after.port);
+    assert!(before.is_retired());
+    let event = pages.try_recv().expect("pages were told");
+    assert_eq!(event.event, ChangeEventType::Reloaded);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn rebuild_keeps_reporting_a_broken_config_file() {
+    let dir = repo("title_prefix = \"Good: \"\n");
+    let colour = Arc::new(std::sync::Mutex::new("red".to_string()));
+    let live = customized(dir.path(), Arc::clone(&colour)).await;
+    let router = live.router();
+    write_config(dir.path(), "title_prefix = [unclosed\n");
+    live.reload().await;
+
+    *colour.lock().unwrap() = "green".to_string();
+    live.rebuild().await.expect("rebuilt");
+    assert!(
+        page(&router)
+            .await
+            .contains("--pico-primary: green !important")
+    );
+    let errors = page_errors(&router).await;
+    assert!(errors.contains("config_parse_error"), "{errors}");
+    assert!(
+        errors.contains("configuration it loaded before"),
+        "{errors}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rebuild_that_fails_keeps_the_current_server() {
+    let dir = repo("");
+    let colour = Arc::new(std::sync::Mutex::new("red".to_string()));
+    let live = customized(dir.path(), Arc::clone(&colour)).await;
+    let before = live.current();
+    let mut pages = before.file_changes().subscribe();
+
+    *colour.lock().unwrap() = "red;}".to_string();
+    let error = live.rebuild().await.expect_err("a refused theme value");
+    assert!(matches!(error, ServerError::HostHead(_)), "{error}");
+    assert!(Arc::ptr_eq(&before, &live.current()), "still serving");
+    assert!(!before.is_retired());
+    assert!(pages.try_recv().is_err(), "nobody told");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn init_without_a_customizer_serves_no_host_head() {
+    let dir = repo("");
+    let live = live(dir.path()).await;
+    live.rebuild().await.expect("rebuilt");
+    assert!(!page(&live.router()).await.contains("mbr-host-theme"));
+}

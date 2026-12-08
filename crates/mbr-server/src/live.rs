@@ -21,6 +21,13 @@
 //! the last configuration that loaded, logs a WARN, and reports the problem on
 //! every page's `errors.json` (`config_parse_error`) until it is fixed.
 //!
+//! **An embedding app** that adds its own settings to every server
+//! (`ServerConfig::extra_head_html`, `theme_vars`, `embedded`, …) passes a
+//! [`ServerCustomizer`] to [`LiveServer::init_with`]: it runs on each
+//! `ServerConfig` built from the configuration, at start and on every reload,
+//! so a reload never drops them. [`LiveServer::rebuild`] runs it again on
+//! demand (the app's theme changed) and tells open pages to reload.
+//!
 //! The iOS app does not use this: it has no listener and no watcher, and
 //! falls back to the defaults on a broken file (`mbr_ffi::mobile`). Both
 //! share [`Config::same_settings`] and [`config_error_message`].
@@ -36,7 +43,6 @@ use mbr_core::errors::MbrError;
 
 use crate::ServerError;
 use crate::server::{Server, ServerConfig, announce_listening, bind_with_retry, serve};
-#[cfg(feature = "watcher")]
 use mbr_core::change_event::{ChangeEventType, FileChangeEvent};
 
 /// Reads the configuration again, exactly as the process read it at launch:
@@ -44,6 +50,14 @@ use mbr_core::change_event::{ChangeEventType, FileChangeEvent};
 /// path, then the same command-line overrides, so flags still beat the file.
 /// Called off the async threads.
 pub type ConfigReader = Arc<dyn Fn() -> Result<Config, MbrError> + Send + Sync>;
+
+/// An embedding app's changes to every [`ServerConfig`] a [`LiveServer`]
+/// builds from the configuration: at start, on every reload and on
+/// [`LiveServer::rebuild`]. It receives the config as mbr built it (gui mode
+/// and any `config.toml` problem already set) and returns the one to serve.
+/// Called synchronously while a server is built: keep it cheap and
+/// non-blocking.
+pub type ServerCustomizer = Arc<dyn Fn(ServerConfig) -> ServerConfig + Send + Sync>;
 
 /// How long a change to `config.toml` on disk waits for the rest of an
 /// editor's save (write a temp file, rename it over, touch it) before the
@@ -95,6 +109,9 @@ pub struct LiveServer {
     current: ArcSwap<Server>,
     read_config: ConfigReader,
     gui_mode: bool,
+    /// The host's changes to every server config ([`ServerCustomizer`]);
+    /// `None` serves the configuration as it is.
+    customize: Option<ServerCustomizer>,
     /// Serializes reloads; holds what the current server was built from.
     applied: tokio::sync::Mutex<Applied>,
     /// `<canonical root>/.mbr/config.toml`, as the watcher reports it.
@@ -113,7 +130,29 @@ impl LiveServer {
         gui_mode: bool,
         read_config: ConfigReader,
     ) -> Result<Arc<Self>, ServerError> {
-        let server = Server::init(ServerConfig::from(&config).with_gui_mode(gui_mode))?;
+        Self::build(config, gui_mode, read_config, None)
+    }
+
+    /// [`Self::init`] for an embedding app: `customize` adjusts every
+    /// [`ServerConfig`] built from the configuration — this first one, each
+    /// one a reload builds and each [`Self::rebuild`] — so host settings such
+    /// as `extra_head_html`, `theme_vars` and `embedded` survive reloads.
+    pub fn init_with(
+        config: Config,
+        gui_mode: bool,
+        read_config: ConfigReader,
+        customize: ServerCustomizer,
+    ) -> Result<Arc<Self>, ServerError> {
+        Self::build(config, gui_mode, read_config, Some(customize))
+    }
+
+    fn build(
+        config: Config,
+        gui_mode: bool,
+        read_config: ConfigReader,
+        customize: Option<ServerCustomizer>,
+    ) -> Result<Arc<Self>, ServerError> {
+        let server = Server::init(server_config(&config, gui_mode, None, customize.as_ref()))?;
         let root = config
             .root_dir
             .canonicalize()
@@ -123,6 +162,7 @@ impl LiveServer {
             current: ArcSwap::from_pointee(server),
             read_config,
             gui_mode,
+            customize,
             applied: tokio::sync::Mutex::new(Applied {
                 config,
                 problem: None,
@@ -207,10 +247,7 @@ impl LiveServer {
                     return ReloadOutcome::Unchanged;
                 }
                 let config = applied.config.clone();
-                let problem = format!(
-                    "{message} (mbr keeps using the configuration it loaded before, until this is fixed)"
-                );
-                match self.swap(&config, Some(problem)) {
+                match self.swap(&config, Some(&message)) {
                     Ok(()) => {
                         applied.problem = Some(message.clone());
                         ReloadOutcome::Rejected { message }
@@ -253,14 +290,39 @@ impl LiveServer {
         ReloadOutcome::Failed { message }
     }
 
+    /// Builds the server again from the configuration being served, running
+    /// the [`ServerCustomizer`] again, and tells open pages to reload
+    /// ([`ChangeEventType::Reloaded`] on the change channel). For an
+    /// embedding app whose own settings changed — a new theme for
+    /// `theme_vars`, say. Like a reload it keeps the port, the change channel
+    /// (live-reload sockets carry on) and the repository index, and it waits
+    /// for a reload in progress. A `config.toml` problem being reported stays
+    /// reported.
+    ///
+    /// # Errors
+    ///
+    /// [`ServerError`] when the new server cannot be built (the customizer
+    /// returned a theme variable that is refused, say); the current server
+    /// keeps serving and no reload is announced.
+    pub async fn rebuild(&self) -> Result<(), ServerError> {
+        let applied = self.applied.lock().await;
+        self.swap(&applied.config, applied.problem.as_deref())?;
+        drop(applied);
+        self.announce_reload();
+        Ok(())
+    }
+
     /// Builds the server for `config` from the current one and puts it in
-    /// its place.
-    fn swap(&self, config: &Config, config_problem: Option<String>) -> Result<(), ServerError> {
+    /// its place. `config_problem` is the message of a `config.toml` that did
+    /// not load.
+    fn swap(&self, config: &Config, config_problem: Option<&str>) -> Result<(), ServerError> {
         let previous = self.current();
-        let server_config = ServerConfig {
+        let server_config = server_config(
+            config,
+            self.gui_mode,
             config_problem,
-            ..ServerConfig::from(config).with_gui_mode(self.gui_mode)
-        };
+            self.customize.as_ref(),
+        );
         let next = Server::reinit(server_config, &previous)?;
         self.current.store(Arc::new(next));
         previous.retire();
@@ -312,7 +374,6 @@ impl LiveServer {
     }
 
     /// Tells every live-reload socket that pages are out of date.
-    #[cfg(feature = "watcher")]
     fn announce_reload(&self) {
         // No receivers is not an error: no page is open.
         let _ = self.current().file_changes().send(FileChangeEvent {
@@ -328,6 +389,28 @@ impl Drop for LiveServer {
     /// on its own (the watcher feeds it), so nothing else would.
     fn drop(&mut self) {
         self.current.load().retire();
+    }
+}
+
+/// The [`ServerConfig`] for `config`: gui mode, the `config.toml` problem
+/// being reported (if any), then the host's [`ServerCustomizer`].
+fn server_config(
+    config: &Config,
+    gui_mode: bool,
+    config_problem: Option<&str>,
+    customize: Option<&ServerCustomizer>,
+) -> ServerConfig {
+    let server_config = ServerConfig {
+        config_problem: config_problem.map(|message| {
+            format!(
+                "{message} (mbr keeps using the configuration it loaded before, until this is fixed)"
+            )
+        }),
+        ..ServerConfig::from(config).with_gui_mode(gui_mode)
+    };
+    match customize {
+        Some(customize) => customize(server_config),
+        None => server_config,
     }
 }
 

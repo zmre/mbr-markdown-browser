@@ -181,6 +181,36 @@ pub fn requested_template(frontmatter: &SimpleMetadata) -> Option<Result<&str, P
     })
 }
 
+/// [`requested_template`], unless page templates are turned off for the
+/// note's `type:` (`page_templates_disabled_for` in config): `disabled_for`
+/// lists note types, compared trimmed and ignoring ASCII case, and `"*"`
+/// turns them off for every note. A note whose template is turned off
+/// renders with `index.html`, as if it named none.
+pub fn requested_template_unless_disabled<'f>(
+    frontmatter: &'f SimpleMetadata,
+    disabled_for: &[String],
+) -> Option<Result<&'f str, PageTemplateError>> {
+    if page_template_disabled(frontmatter, disabled_for) {
+        return None;
+    }
+    requested_template(frontmatter)
+}
+
+/// Whether `disabled_for` turns off the page template of a note with this
+/// frontmatter (see [`requested_template_unless_disabled`]).
+pub fn page_template_disabled(frontmatter: &SimpleMetadata, disabled_for: &[String]) -> bool {
+    if disabled_for.is_empty() {
+        return false;
+    }
+    let note_type = match frontmatter.get("type") {
+        Some(serde_json::Value::String(note_type)) => Some(note_type.trim()),
+        _ => None,
+    };
+    disabled_for.iter().map(|entry| entry.trim()).any(|entry| {
+        entry == "*" || note_type.is_some_and(|note_type| entry.eq_ignore_ascii_case(note_type))
+    })
+}
+
 fn json_kind(value: &serde_json::Value) -> &'static str {
     match value {
         serde_json::Value::Null => "null",
@@ -450,6 +480,37 @@ mod tests {
     use super::*;
     use crate::vault::LocalVault;
     use std::path::Path;
+
+    fn frontmatter(entries: &[(&str, &str)]) -> SimpleMetadata {
+        entries
+            .iter()
+            .map(|(k, v)| (k.to_string(), serde_json::json!(v)))
+            .collect()
+    }
+
+    #[test]
+    fn templates_turned_off_by_note_type() {
+        let report = frontmatter(&[("type", "Report"), ("template", "evil.html")]);
+        let note = frontmatter(&[("type", "note"), ("template", "invoice.html")]);
+        let untyped = frontmatter(&[("template", "invoice.html")]);
+        let wanted = |fm: &SimpleMetadata, off: &[String]| {
+            requested_template_unless_disabled(fm, off).map(|r| r.ok().map(str::to_string))
+        };
+        let off = vec![" report ".to_string()];
+        assert_eq!(wanted(&report, &off), None);
+        assert_eq!(wanted(&note, &off), Some(Some("invoice.html".to_string())));
+        assert_eq!(
+            wanted(&untyped, &off),
+            Some(Some("invoice.html".to_string()))
+        );
+        assert_eq!(wanted(&report, &[]), Some(Some("evil.html".to_string())));
+        let all = vec!["*".to_string()];
+        for fm in [&report, &note, &untyped] {
+            assert_eq!(wanted(fm, &all), None);
+        }
+        assert!(page_template_disabled(&report, &off));
+        assert!(!page_template_disabled(&report, &[]));
+    }
 
     /// A repository with `files` written under a canonical temp root.
     fn repo(files: &[(&str, &str)]) -> (tempfile::TempDir, LocalVault) {

@@ -1668,6 +1668,7 @@ mod tests {
             wikilink_index: None,
             math_fences: true,
             raw_html: crate::raw_html::RawHtmlPolicy::Passthrough,
+            fences: crate::fences::FenceRules::NONE,
         };
         render_str(source, std::path::Path::new("deck.md"), opts)
             .expect("renders")

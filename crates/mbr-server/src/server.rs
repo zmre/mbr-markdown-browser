@@ -1578,6 +1578,39 @@ pub struct ServerConfig {
     /// lower its choice uses
     /// [`mbr_core::raw_html::RawHtmlPolicy::strictest`].
     pub raw_html: mbr_core::raw_html::RawHtmlPolicy,
+    /// Fence languages the embedding app renders itself: such a fence is
+    /// `<pre data-mbr-claimed="LANG"><code class="language-LANG">`, and mbr
+    /// neither highlights it nor treats it as mermaid or math (see
+    /// [`mbr_core::fences`]). [`ServerConfig::from`] takes
+    /// `claimed_languages` from the configuration; an app adds its own.
+    pub claimed_languages: Vec<String>,
+    /// Fences rendered folded in `<details class="mbr-fence-collapsed">`, by
+    /// language and note `type:` (see [`mbr_core::fences`]).
+    /// [`ServerConfig::from`] takes `collapsed_fences` from the
+    /// configuration (default: `ledgeline-report` on `type: report`).
+    pub collapsed_fences: Vec<mbr_core::fences::CollapsedFence>,
+    /// Regions between two marker comments rendered folded in
+    /// `<details class="mbr-region-collapsed">`, by note `type:` (see
+    /// [`mbr_core::fences`]). [`ServerConfig::from`] takes
+    /// `collapsed_regions` from the configuration (default:
+    /// `ledgeline-report:data` … `/ledgeline-report:data` on `type: report`).
+    pub collapsed_regions: Vec<mbr_core::fences::CollapsedRegion>,
+    /// Whether mbr's page-level single-key shortcuts (`/`, `e`, `j`/`k`,
+    /// `g g`, …) are on. `true` (the default, and what
+    /// [`ServerConfig::from`] gives) keeps them; an embedding app that owns
+    /// the keyboard sets `false`, and pages publish it as
+    /// `__MBR_CONFIG__.pageShortcuts`. Keys inside mbr's panels and Reveal's
+    /// slide keys work either way; the reading actions stay callable as
+    /// `window.mbr.scroll*`.
+    pub page_shortcuts: bool,
+    /// Note types whose per-note page template (`template:`) is ignored, so
+    /// such a note always renders with `index.html` and its frontmatter cannot
+    /// pull in a repository `.html` file (and the scripts that file loads).
+    /// `"*"` means every note. [`ServerConfig::from`] takes
+    /// `page_templates_disabled_for` from the configuration; an embedding app
+    /// adds its own. See
+    /// [`mbr_core::page_template::requested_template_unless_disabled`].
+    pub page_templates_disabled_for: Vec<String>,
 }
 
 /// The repository storage an embedding app hands the server.
@@ -1676,6 +1709,11 @@ impl From<&mbr_core::config::Config> for ServerConfig {
             theme_vars: std::collections::BTreeMap::new(),
             content_security_policy: config.content_security_policy.clone(),
             raw_html: config.raw_html,
+            claimed_languages: config.claimed_languages.clone(),
+            collapsed_fences: config.collapsed_fences.clone(),
+            collapsed_regions: config.collapsed_regions.clone(),
+            page_shortcuts: true,
+            page_templates_disabled_for: config.page_templates_disabled_for.clone(),
         }
     }
 }
@@ -1953,6 +1991,10 @@ pub struct ServerState {
     pub mark_incomplete: bool,
     /// Marker strings used by the incomplete-block highlighter.
     pub incomplete_markers: Vec<String>,
+    /// Claimed fence languages and collapsed fences, for page renders.
+    pub fences: mbr_core::fences::FenceRules,
+    /// Note types whose `template:` is ignored (`ServerConfig`'s field).
+    pub page_templates_disabled_for: Vec<String>,
     /// Whether the task browser (`POST /.mbr/tasks`) is enabled.
     pub tasks_enabled: bool,
     /// Whether block elements carry `data-mbr-line` source lines.
@@ -2584,7 +2626,14 @@ impl Server {
             theme_vars,
             content_security_policy,
             raw_html,
+            claimed_languages,
+            collapsed_fences,
+            collapsed_regions,
+            page_shortcuts,
+            page_templates_disabled_for,
         } = config;
+        let fences = mbr_core::fences::FenceRules::new(&claimed_languages, &collapsed_fences)
+            .with_regions(&collapsed_regions);
         let host_head =
             mbr_core::host_head::HostHead::new(extra_head_html.as_deref(), &theme_vars)?;
         let csp_headers = crate::csp::CspHeaders::new(&content_security_policy)?;
@@ -2642,6 +2691,7 @@ impl Server {
         let templates = templates::Templates::new(base_dir.as_path(), template_folder.as_deref())
             .map_err(ServerError::TemplateInit)?
             .with_host_head(host_head)
+            .with_page_shortcuts(page_shortcuts)
             .with_output_limit(template_output_max_bytes);
 
         let is_embedded = embedded.is_some();
@@ -3083,6 +3133,8 @@ impl Server {
             title_suffix,
             mark_incomplete,
             incomplete_markers,
+            fences,
+            page_templates_disabled_for,
             tasks_enabled,
             review_enabled,
             tasks_stamp_done,
@@ -8166,6 +8218,7 @@ impl Server {
                 wikilink_index: Some(config.repo.wikilink_index.clone()),
                 math_fences: true,
                 raw_html: config.raw_html,
+                fences: config.fences.clone(),
             },
         )
         .await
@@ -8199,8 +8252,11 @@ impl Server {
         let readability_scores = mbr_core::readability::scores(&readability_counts);
         // The note's own page template (`template:`), resolved and rendered
         // in place of `index.html` below. Notes without one pay a map lookup.
-        let page_template = mbr_core::page_template::requested_template(&frontmatter)
-            .map(|requested| requested.map(str::to_string));
+        let page_template = mbr_core::page_template::requested_template_unless_disabled(
+            &frontmatter,
+            &config.page_templates_disabled_for,
+        )
+        .map(|requested| requested.map(str::to_string));
         // Use relative path for markdown_source so live reload can match it.
         // `path_to_url` keeps it `/`-separated: the editor splits this value on
         // `/` to build the raw/save URLs and to derive the note's folder for

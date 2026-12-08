@@ -322,6 +322,22 @@ template stopped by a limit is not rendered again for the same note: the next
 request gets the same error at once, until the template, a file beside it, or
 the note changes.
 
+## Turning templates off for some notes
+
+`page_templates_disabled_for` in `.mbr/config.toml` lists note types whose
+`template:` is ignored: those notes render with the normal page, as if they
+named no template. `"*"` turns templates off for every note.
+
+```toml
+# .mbr/config.toml
+page_templates_disabled_for = ["report"]
+```
+
+A template is an `.html` file from the repository and can load anything,
+scripts included, so an app that shows other people's notes can use this to
+keep a note's frontmatter from changing the page (`ServerConfig::page_templates_disabled_for`
+for an [embedding app](../reference/embedding/)).
+
 ## Live reload
 
 Saving the template, or any `.html` file beside it, reloads every open page

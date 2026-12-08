@@ -1,6 +1,7 @@
 import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest'
 import type { LitElement } from 'lit'
-import { isInputTarget, isMacPlatform, isModalOpen, isPlayKey, isPresentationPlaying } from './mbr-keys.js'
+import { arePageShortcutsEnabled, isInputTarget, isMacPlatform, isModalOpen, isPlayKey, isPresentationPlaying } from './mbr-keys.js'
+import { installReadingActions, SCROLL_LINE } from './reading-actions.js'
 import type { MbrKeysElement } from './mbr-keys.js'
 import { isAnyOverlayOpen, findOverlay, OVERLAY_TAGS } from './overlay.js'
 import type { MbrOverlay, OverlayTag } from './overlay.js'
@@ -735,3 +736,157 @@ describe('MbrKeysElement [ / ] heading navigation', () => {
     vi.unstubAllGlobals()
   })
 })
+
+/**
+ * `ServerConfig::page_shortcuts = false` (`__MBR_CONFIG__.pageShortcuts`): an
+ * app embedding mbr owns the page's keys. mbr's page-level shortcuts do
+ * nothing, keys inside a panel the host opened still work, and the reading
+ * actions are on `window.mbr` for the keys the host keeps.
+ */
+describe('page shortcuts turned off by the host', () => {
+  let scrollBy: ReturnType<typeof vi.spyOn>
+  let scrollTo: ReturnType<typeof vi.spyOn>
+
+  beforeEach(() => {
+    window.__MBR_CONFIG__ = {
+      serverMode: true,
+      guiMode: false,
+      tasksEnabled: true,
+      editEnabled: true,
+      reviewEnabled: true,
+      pageShortcuts: false,
+    }
+    window.headings = []
+    setTasksChunkImporter(() => Promise.resolve({}))
+    setReviewChunkImporter(() => Promise.resolve({}))
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue({ ok: false, status: 404, json: async () => ({}) }),
+    )
+    scrollBy = vi.spyOn(window, 'scrollBy').mockImplementation(() => {})
+    scrollTo = vi.spyOn(window, 'scrollTo').mockImplementation(() => {})
+  })
+
+  afterEach(() => {
+    scrollBy.mockRestore()
+    scrollTo.mockRestore()
+    vi.unstubAllGlobals()
+    window.__MBR_CONFIG__ = undefined
+  })
+
+  function press(key: string, init: KeyboardEventInit = {}): KeyboardEvent {
+    const event = new KeyboardEvent('keydown', { key, bubbles: true, composed: true, cancelable: true, ...init })
+    document.body.dispatchEvent(event)
+    return event
+  }
+
+  it('reads the flag: on unless the page says false', () => {
+    expect(arePageShortcutsEnabled()).toBe(false)
+    window.__MBR_CONFIG__ = { serverMode: true, guiMode: false }
+    expect(arePageShortcutsEnabled()).toBe(true)
+    window.__MBR_CONFIG__ = undefined
+    expect(arePageShortcutsEnabled()).toBe(true)
+  })
+
+  it('lets no page-level key act or claim the event', async () => {
+    const keys = document.body.appendChild(document.createElement('mbr-keys'))
+    const search = document.body.appendChild(document.createElement('mbr-search'))
+    const nav = document.body.appendChild(document.createElement('mbr-fuzzy-nav'))
+    const browse = document.body.appendChild(document.createElement('mbr-browse'))
+    const tasks = document.body.appendChild(document.createElement('mbr-tasks'))
+    const info = document.body.appendChild(document.createElement('mbr-info'))
+    await info.updateComplete
+
+    const presses: Array<[string, KeyboardEventInit]> = [
+      ['/', {}], ['f', {}], ['F', { shiftKey: true }], ['T', { shiftKey: true }], ['j', {}], ['k', {}],
+      ['g', {}], ['g', {}], ['G', { shiftKey: true }], ['-', {}], ['F2', {}], ['t', {}], ['?', {}],
+      ['=', {}], ['r', {}], ['c', {}], ['d', { ctrlKey: true }], ['u', { ctrlKey: true }],
+      ['b', { ctrlKey: true }], ['k', { ctrlKey: true }], ['g', { ctrlKey: true }], ['o', { ctrlKey: true }],
+      ['=', { ctrlKey: true }], ['p', {}],
+    ]
+    for (const [key, init] of presses) {
+      const event = press(key, init)
+      expect(event.defaultPrevented, `${key} ${JSON.stringify(init)}`).toBe(false)
+    }
+    await keys.updateComplete
+    expect(search.isOpen).toBe(false)
+    expect(nav.isOpen).toBe(false)
+    expect(browse.isOpen).toBe(false)
+    expect(tasks.isOpen).toBe(false)
+    expect(info.isOpen).toBe(false)
+    expect(scrollBy).not.toHaveBeenCalled()
+    expect(scrollTo).not.toHaveBeenCalled()
+    expect(keys.shadowRoot?.querySelector('.help-modal')).toBeNull()
+  })
+
+  it('keeps the keys of a panel the host opened, Esc included', async () => {
+    document.body.appendChild(document.createElement('mbr-keys'))
+    const search = document.body.appendChild(document.createElement('mbr-search'))
+    search.open()
+    expect(press('Escape').defaultPrevented).toBe(true)
+    expect(search.isOpen).toBe(false)
+
+    const info = document.body.appendChild(document.createElement('mbr-info'))
+    await info.updateComplete
+    info.open()
+    await info.updateComplete
+    expect(press('Escape').defaultPrevented).toBe(true)
+    expect(info.isOpen).toBe(false)
+  })
+
+  it('does not start a slide deck or flashcards on p', () => {
+    let played = true
+    const listener = (e: KeyboardEvent) => (played = isPlayKey(e))
+    document.addEventListener('keydown', listener)
+    press('p')
+    document.removeEventListener('keydown', listener)
+    expect(played).toBe(false)
+  })
+
+  it('exposes the reading actions on window.mbr', () => {
+    installReadingActions()
+    const mbr = window.mbr!
+    mbr.scrollLine!(2)
+    expect(scrollBy).toHaveBeenLastCalledWith({ top: 2 * SCROLL_LINE, behavior: 'smooth' })
+    mbr.scrollLine!()
+    expect(scrollBy).toHaveBeenLastCalledWith({ top: SCROLL_LINE, behavior: 'smooth' })
+    mbr.scrollHalfPage!(-1)
+    expect(scrollBy).toHaveBeenLastCalledWith({ top: -window.innerHeight / 2, behavior: 'smooth' })
+    mbr.scrollPage!(1)
+    expect(scrollBy).toHaveBeenLastCalledWith({ top: window.innerHeight - 100, behavior: 'smooth' })
+    mbr.scrollToTop!()
+    expect(scrollTo).toHaveBeenLastCalledWith({ top: 0, behavior: 'smooth' })
+    mbr.scrollToBottom!()
+    expect(scrollTo).toHaveBeenLastCalledWith({ top: document.body.scrollHeight, behavior: 'smooth' })
+  })
+
+  it('keeps what a host already put on window.mbr', () => {
+    const own = vi.fn()
+    window.mbr = { scrollToTop: own } as Window['mbr']
+    ;(window.mbr as Record<string, unknown>).hostThing = 1
+    installReadingActions()
+    expect((window.mbr as Record<string, unknown>).hostThing).toBe(1)
+    expect(typeof window.mbr?.scrollLine).toBe('function')
+  })
+})
+
+describe('page shortcuts on (the default)', () => {
+  let scrollBy: ReturnType<typeof vi.spyOn>
+
+  beforeEach(() => {
+    window.__MBR_CONFIG__ = { serverMode: true, guiMode: false, pageShortcuts: true }
+    scrollBy = vi.spyOn(window, 'scrollBy').mockImplementation(() => {})
+  })
+
+  afterEach(() => {
+    scrollBy.mockRestore()
+    window.__MBR_CONFIG__ = undefined
+  })
+
+  it('j still scrolls by a line', () => {
+    document.body.appendChild(document.createElement('mbr-keys'))
+    document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'j', bubbles: true, composed: true, cancelable: true }))
+    expect(scrollBy).toHaveBeenCalledWith({ top: SCROLL_LINE, behavior: 'smooth' })
+  })
+})
+

@@ -12,6 +12,10 @@ mbr provides vim-style keyboard shortcuts for efficient navigation. Press `?` at
 
 *The in-app help overlay, opened with `?`.*
 
+An app that embeds mbr can turn the page-level shortcuts off, to use the keys
+itself (see [Embedding mbr](embedding/#page-shortcuts)). Keys inside an open
+panel, and Reveal.js's keys while slides play, still work there.
+
 ## Page Navigation
 
 | Key | Action |

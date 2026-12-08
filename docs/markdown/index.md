@@ -38,6 +38,7 @@ calendar, contacts) is under [Features](../features/).
 | Footnotes | `text[^1]` + `[^1]: note` | [Pull Quotes, Marginalia and Footnotes](asides/#footnotes) |
 | Definition lists | `Term` + `: definition` | [Definition Lists (FAQ)](definition-lists/) |
 | Section attributes | `--- {#intro .dark}` | [Section Attributes](sections/) |
+| Grid layout | `grid-template: '"a b" "c c"'` in frontmatter, `--- {area=c}` | [Grid Layout](grid-layout/) |
 | Images, video, audio, PDF | `![caption](demo.mp4)` | [Media](media/) |
 | Embeds | a bare YouTube, Giphy or web URL on its own line | [Media](media/#youtube-embedding) |
 | Chat transcripts | ```` ```chat ```` | [Chat Transcripts](chat/) |

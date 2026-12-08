@@ -63,6 +63,7 @@
 use std::collections::HashMap;
 
 use crate::attrs::ParsedAttrs;
+use crate::fences::FenceRules;
 use crate::tasks::{Annotations, TaskPriority, TaskStatus};
 use jiff::civil::{DateTime, Time};
 use pulldown_cmark_escape::IoWriter;
@@ -146,6 +147,29 @@ pub struct HtmlConfig {
     /// events the table actually names. A `ReviewLines::TermsOnly` table names
     /// only `<dt>` starts, so every other arm writes nothing.
     pub block_lines: Vec<BlockLine>,
+
+    /// Claimed fence languages and collapsed fences ([`crate::fences`]).
+    /// [`FenceRules::NONE`] (the default) leaves every fence as it was.
+    pub fences: FenceRules,
+
+    /// The note's `type:` (trimmed), which decides whether a fence is
+    /// collapsed ([`FenceRules::collapsed_summary`]).
+    pub note_type: Option<String>,
+
+    /// The note's grid layout ([`crate::grid`]): the container's style and
+    /// each section's area. `None` (the default) writes the sections as
+    /// always. Only with `enable_sections`.
+    pub grid: Option<GridSections>,
+}
+
+/// A grid layout as the writer applies it: the wrapper's `style` and the
+/// area of each top-level section.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GridSections {
+    /// The `.mbr-grid` element's `style` value (escaped when written).
+    pub container_style: String,
+    /// Which area each section takes ([`crate::grid::SectionAreas::area_for`]).
+    pub areas: crate::grid::SectionAreas,
 }
 
 impl HtmlConfig {
@@ -157,6 +181,9 @@ impl HtmlConfig {
             enable_math_fences: true,
             section_attrs: HashMap::new(),
             block_lines: Vec::new(),
+            fences: FenceRules::NONE,
+            note_type: None,
+            grid: None,
         }
     }
 
@@ -168,6 +195,9 @@ impl HtmlConfig {
             enable_math_fences: true,
             section_attrs,
             block_lines: Vec::new(),
+            fences: FenceRules::NONE,
+            note_type: None,
+            grid: None,
         }
     }
 
@@ -186,6 +216,9 @@ impl HtmlConfig {
             enable_math_fences: true,
             section_attrs,
             block_lines,
+            fences: FenceRules::NONE,
+            note_type: None,
+            grid: None,
         }
     }
 }
@@ -253,6 +286,9 @@ struct HtmlWriter<'a, I, W> {
 
     // MBR EXTENSION: Section attributes - tracks current section index (0-based)
     current_section: usize,
+    /// How many automatic grid areas have been handed out (see
+    /// [`crate::grid::SectionAreas::area_for`]).
+    grid_next_area: usize,
 
     // MBR EXTENSION: Section wrapping - how many block containers (blockquote,
     // list, list item, table cell, footnote definition, definition list) are
@@ -581,6 +617,7 @@ where
             config,
             section_started: false,
             current_section: 0,
+            grid_next_area: 0,
             container_depth: 0,
             event_index: 0,
             block_line_next: 0,
@@ -680,6 +717,56 @@ where
     /// MBR EXTENSION: opens a `<pre>`, carrying `data-mbr-line` when the feature
     /// is on. With it off this writes exactly `<pre>`, so the three code-block
     /// shapes stay byte-identical to what they were.
+    /// Opens a fenced code block in `lang` (empty for none): the `<pre>` (or
+    /// mermaid `<pre>`, or display-math `<div>`) and its `<code>`, setting
+    /// `codeblock_state` to the closing markup when it is not
+    /// `</code></pre>`.
+    fn write_fenced_open(&mut self, lang: &str) -> Result<(), W::Error> {
+        if lang.is_empty() {
+            self.write_pre_open()?;
+            self.write("<code>")
+        // MBR EXTENSION: a language a host claimed (crate::fences) is marked
+        // for the host and gets no mermaid, math or highlighting of mbr's.
+        } else if self.config.fences.is_claimed(lang) {
+            self.write("<pre data-mbr-claimed=\"")?;
+            escape_html(&mut self.writer, lang)?;
+            self.write("\"")?;
+            if self.emit_block_lines {
+                self.write_block_line()?;
+            }
+            self.write("><code class=\"language-")?;
+            escape_html(&mut self.writer, lang)?;
+            self.write("\">")
+        // MBR EXTENSION: Mermaid diagram support
+        } else if self.config.enable_mermaid && lang == "mermaid" {
+            self.codeblock_state = Some("</pre>".into());
+            self.write("<pre class=\"mermaid\"")?;
+            if self.emit_block_lines {
+                self.write_block_line()?;
+            }
+            self.write(">")
+        // MBR EXTENSION: fenced display math. The body arrives
+        // as `Text` and is escaped by the `Text` arm like any
+        // code block's, so only the wrapper differs.
+        } else if self.config.enable_math_fences
+            && let Some(class) = math_fence_class(lang)
+        {
+            self.codeblock_state = Some("</div>".into());
+            self.write("<div class=\"")?;
+            self.write(class)?;
+            self.write("\"")?;
+            if self.emit_block_lines {
+                self.write_block_line()?;
+            }
+            self.write(">")
+        } else {
+            self.write_pre_open()?;
+            self.write("<code class=\"language-")?;
+            escape_html(&mut self.writer, lang)?;
+            self.write("\">")
+        }
+    }
+
     fn write_pre_open(&mut self) -> Result<(), W::Error> {
         if self.emit_block_lines {
             self.write("<pre")?;
@@ -690,15 +777,48 @@ where
         }
     }
 
+    /// The attributes of the `<section>` opening at `self.current_section`:
+    /// its `--- {…}` attributes, plus its grid area in a grid layout.
+    fn section_attr_string(&mut self) -> String {
+        let attrs = self.config.section_attrs.get(&self.current_section);
+        let Some(grid) = &self.config.grid else {
+            return attrs.map(|a| a.to_html_attr_string()).unwrap_or_default();
+        };
+        let mut attrs = attrs.cloned().unwrap_or_default();
+        if let Some(area) = grid
+            .areas
+            .area_for(self.current_section, &mut self.grid_next_area)
+        {
+            let declaration = format!("--mbr-grid-area: {area}");
+            match attrs
+                .attrs
+                .iter_mut()
+                .find(|(key, _)| key.eq_ignore_ascii_case("style"))
+            {
+                Some((_, Some(style))) => {
+                    *style = format!("{}; {declaration}", style.trim_end().trim_end_matches(';'));
+                }
+                Some((_, style)) => *style = Some(declaration),
+                None => attrs.attrs.push(("style".to_string(), Some(declaration))),
+            }
+        }
+        attrs.to_html_attr_string()
+    }
+
     fn run(mut self) -> Result<(), W::Error> {
+        // MBR EXTENSION: a grid layout wraps the sections (crate::grid): an
+        // outer element for the container query, the grid inside it.
+        if self.config.enable_sections
+            && let Some(grid) = &self.config.grid
+        {
+            let style = grid.container_style.clone();
+            self.write("<div class=\"mbr-grid-container\"><div class=\"mbr-grid\" style=\"")?;
+            escape_html(&mut self.writer, &style)?;
+            self.write("\">\n")?;
+        }
         // MBR EXTENSION: Emit opening section tag with optional attrs
         if self.config.enable_sections {
-            let attrs_str = self
-                .config
-                .section_attrs
-                .get(&self.current_section)
-                .map(|a| a.to_html_attr_string())
-                .unwrap_or_default();
+            let attrs_str = self.section_attr_string();
             self.write(&format!("<section{}>\n", attrs_str))?;
             self.section_started = true;
         }
@@ -753,12 +873,7 @@ where
                     }
 
                     if self.config.enable_sections && self.container_depth == 0 {
-                        let attrs_str = self
-                            .config
-                            .section_attrs
-                            .get(&self.current_section)
-                            .map(|a| a.to_html_attr_string())
-                            .unwrap_or_default();
+                        let attrs_str = self.section_attr_string();
                         self.write(&format!("</section>\n<hr />\n<section{}>\n", attrs_str))?;
                     } else {
                         // Standard pulldown-cmark behavior. Also used for rules
@@ -804,6 +919,9 @@ where
         // MBR EXTENSION: Emit closing section tag
         if self.config.enable_sections && self.section_started {
             self.write("</section>\n")?;
+        }
+        if self.config.enable_sections && self.config.grid.is_some() {
+            self.write("</div></div>\n")?;
         }
 
         Ok(())
@@ -962,37 +1080,28 @@ where
                 match info {
                     CodeBlockKind::Fenced(info) => {
                         let lang = info.split(' ').next().unwrap_or_default();
-                        if lang.is_empty() {
-                            self.write_pre_open()?;
-                            self.write("<code>")
-                        // MBR EXTENSION: Mermaid diagram support
-                        } else if self.config.enable_mermaid && lang == "mermaid" {
-                            self.codeblock_state = Some("</pre>".into());
-                            self.write("<pre class=\"mermaid\"")?;
-                            if self.emit_block_lines {
-                                self.write_block_line()?;
-                            }
-                            self.write(">")
-                        // MBR EXTENSION: fenced display math. The body arrives
-                        // as `Text` and is escaped by the `Text` arm like any
-                        // code block's, so only the wrapper differs.
-                        } else if self.config.enable_math_fences
-                            && let Some(class) = math_fence_class(lang)
-                        {
-                            self.codeblock_state = Some("</div>".into());
-                            self.write("<div class=\"")?;
-                            self.write(class)?;
-                            self.write("\"")?;
-                            if self.emit_block_lines {
-                                self.write_block_line()?;
-                            }
-                            self.write(">")
-                        } else {
-                            self.write_pre_open()?;
-                            self.write("<code class=\"language-")?;
-                            escape_html(&mut self.writer, lang)?;
-                            self.write("\">")
+                        // MBR EXTENSION: a collapsed fence (crate::fences) is
+                        // the block below inside a closed `<details>`.
+                        let collapsed = self
+                            .config
+                            .fences
+                            .collapsed_summary(lang, self.config.note_type.as_deref())
+                            .filter(|_| !lang.is_empty())
+                            .map(str::to_owned);
+                        if let Some(summary) = &collapsed {
+                            self.write("<details class=\"mbr-fence-collapsed\"><summary>")?;
+                            escape_html_body_text(&mut self.writer, summary)?;
+                            self.write("</summary>")?;
                         }
+                        self.write_fenced_open(lang)?;
+                        if collapsed.is_some() {
+                            let closing = self
+                                .codeblock_state
+                                .take()
+                                .map_or_else(|| "</code></pre>".to_string(), |c| c.to_string());
+                            self.codeblock_state = Some(format!("{closing}</details>").into());
+                        }
+                        Ok(())
                     }
                     CodeBlockKind::Indented => {
                         self.write_pre_open()?;
@@ -1662,6 +1771,9 @@ mod tests {
             enable_math_fences: false,
             section_attrs: HashMap::new(),
             block_lines: Vec::new(),
+            fences: FenceRules::NONE,
+            note_type: None,
+            grid: None,
         };
         let html = render_with_config("Hello\n\n---\n\nWorld", config);
 
@@ -1730,6 +1842,9 @@ mod tests {
             enable_math_fences: false,
             section_attrs: HashMap::new(),
             block_lines: Vec::new(),
+            fences: FenceRules::NONE,
+            note_type: None,
+            grid: None,
         };
         let html = render_with_config("```mermaid\ngraph TD\n```", config);
 
@@ -1750,6 +1865,9 @@ mod tests {
             enable_math_fences: true,
             section_attrs: HashMap::new(),
             block_lines: Vec::new(),
+            fences: FenceRules::NONE,
+            note_type: None,
+            grid: None,
         };
         let html = render_with_config("```mermaid\ngraph TD\n```", config);
 
@@ -1768,6 +1886,131 @@ mod tests {
     }
 
     // ---- math fences -----------------------------------------------------
+
+    fn fence_config(claimed: &[&str], note_type: Option<&str>) -> HtmlConfig {
+        let claimed: Vec<String> = claimed.iter().map(|c| c.to_string()).collect();
+        HtmlConfig {
+            fences: FenceRules::new(&claimed, &crate::fences::default_collapsed_fences()),
+            note_type: note_type.map(str::to_string),
+            ..HtmlConfig::mbr_defaults()
+        }
+    }
+
+    #[test]
+    fn a_claimed_language_is_marked_for_the_host() {
+        let html = render_with_config(
+            "```ledgeline-report {id=a}\nbalance\n```\n",
+            fence_config(&["ledgeline-report"], None),
+        );
+        assert!(
+            html.contains(
+                "<pre data-mbr-claimed=\"ledgeline-report\"><code class=\"language-ledgeline-report\">balance\n</code></pre>"
+            ),
+            "{html}"
+        );
+        // Unclaimed languages are as before.
+        let html = render_with_config(
+            "```rust\nfn x() {}\n```\n",
+            fence_config(&["ledgeline-report"], None),
+        );
+        assert!(
+            html.contains("<pre><code class=\"language-rust\">"),
+            "{html}"
+        );
+    }
+
+    #[test]
+    fn a_claimed_language_is_never_mermaid_or_math() {
+        for lang in ["mermaid", "math"] {
+            let html =
+                render_with_config(&format!("```{lang}\nx\n```\n"), fence_config(&[lang], None));
+            assert!(
+                html.contains(&format!("<pre data-mbr-claimed=\"{lang}\"><code class=\"language-{lang}\">x\n</code></pre>")),
+                "{html}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_claimed_language_keeps_its_source_line() {
+        let events: Vec<Event<'_>> =
+            Parser::new_ext("```chart\nx\n```\n", Options::empty()).collect();
+        let config = HtmlConfig {
+            block_lines: vec![BlockLine { at: 0, line: 3 }],
+            ..fence_config(&["chart"], None)
+        };
+        let mut html = String::new();
+        push_html_with_config(&mut html, events.into_iter(), config);
+        assert!(
+            html.contains("<pre data-mbr-claimed=\"chart\" data-mbr-line=\"3\"><code class=\"language-chart\">"),
+            "{html}"
+        );
+    }
+
+    #[test]
+    fn a_report_fence_on_a_report_note_is_collapsed_and_what_follows_is_not() {
+        let source = "```ledgeline-report\nbalance\n```\n\nSnapshot ![chart](c.svg)\n";
+        let html = render_with_config(source, fence_config(&[], Some("report")));
+        assert!(
+            html.contains(
+                "<details class=\"mbr-fence-collapsed\"><summary>Show query</summary><pre><code class=\"language-ledgeline-report\">balance\n</code></pre></details>\n"
+            ),
+            "{html}"
+        );
+        let after = &html[html.find("</details>").unwrap()..];
+        assert!(
+            after.contains("<p>Snapshot <img"),
+            "the snapshot follows, open: {html}"
+        );
+        assert_eq!(html.matches("<details").count(), 1);
+    }
+
+    #[test]
+    fn a_claimed_collapsed_fence_is_claimed_inside_the_details() {
+        let html = render_with_config(
+            "```ledgeline-report\nbalance\n```\n",
+            fence_config(&["ledgeline-report"], Some("report")),
+        );
+        assert!(
+            html.contains(
+                "<details class=\"mbr-fence-collapsed\"><summary>Show query</summary><pre data-mbr-claimed=\"ledgeline-report\"><code class=\"language-ledgeline-report\">balance\n</code></pre></details>"
+            ),
+            "{html}"
+        );
+    }
+
+    #[test]
+    fn a_report_fence_elsewhere_is_open() {
+        for note_type in [None, Some("note")] {
+            let html = render_with_config(
+                "```ledgeline-report\nbalance\n```\n",
+                fence_config(&[], note_type),
+            );
+            assert!(!html.contains("<details"), "{note_type:?}: {html}");
+        }
+        let html = render_with_config("```\nplain\n```\n", fence_config(&[], Some("report")));
+        assert!(!html.contains("<details"), "{html}");
+    }
+
+    #[test]
+    fn a_collapsed_mermaid_fence_closes_both_elements() {
+        let config = HtmlConfig {
+            fences: FenceRules::new(
+                &[],
+                &[crate::fences::CollapsedFence {
+                    language: "mermaid".to_string(),
+                    note_types: vec![],
+                    summary: Some("Diagram <source>".to_string()),
+                }],
+            ),
+            ..HtmlConfig::mbr_defaults()
+        };
+        let html = render_with_config("```mermaid\ngraph TD\n```\n", config);
+        assert!(
+            html.contains("<details class=\"mbr-fence-collapsed\"><summary>Diagram &lt;source&gt;</summary><pre class=\"mermaid\">graph TD\n</pre></details>"),
+            "{html}"
+        );
+    }
 
     fn math_fences_config(enable_math_fences: bool) -> HtmlConfig {
         HtmlConfig {
@@ -2264,6 +2507,9 @@ mod tests {
             enable_math_fences: true,
             section_attrs: HashMap::new(),
             block_lines,
+            fences: FenceRules::NONE,
+            note_type: None,
+            grid: None,
         };
         let mut html = String::new();
         push_html_with_config(&mut html, events.into_iter(), config);
