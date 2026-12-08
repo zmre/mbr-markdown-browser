@@ -5,7 +5,7 @@ import { CALENDAR_SECTION_CSS, calendarSectionModel, renderCalendarSection } fro
 import { calendarOverlayAvailable, openCalendarOverlay } from './calendar/open-overlay.js'
 import { todayKey } from './calendar/note-date.js'
 import { periodicIndexOf } from './calendar/periodic.js'
-import { isInputTarget, isPresentationPlaying } from './mbr-keys.js'
+import { arePageShortcutsEnabled, isInputTarget, isPresentationPlaying } from './mbr-keys.js'
 import type { MbrOverlay } from './overlay.js'
 import { ICON_BUTTON_CSS } from './controls.ts'
 import { SIDEBAR_FOOTER_CSS, hasMeaningfulContent, renderSidebarFooter, slotHasMeaningfulContent } from './slot-content.ts'
@@ -280,7 +280,7 @@ export class MbrBrowseSingleElement extends LitElement implements MbrOverlay {
     this._keyboardHandler = (e: KeyboardEvent) => {
       // Handle - and F2 for toggle (in overlay mode). Not while a slide deck
       // plays: it owns the keyboard, and the drawer would open behind it.
-      if (this._isOverlayMode && !isInputTarget(e) && !isPresentationPlaying()) {
+      if (this._isOverlayMode && !isInputTarget(e) && !isPresentationPlaying() && arePageShortcutsEnabled()) {
         if ((e.key === '-' && !e.ctrlKey && !e.metaKey) || e.key === 'F2') {
           e.preventDefault();
           this.toggle();

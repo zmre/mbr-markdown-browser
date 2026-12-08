@@ -421,6 +421,8 @@ pub struct Builder {
     repo: Repo,
     /// Cache for OEmbed page metadata shared across all file renders
     oembed_cache: Arc<OembedCache>,
+    /// `claimed_languages` and `collapsed_fences`, built once.
+    fences: mbr_core::fences::FenceRules,
     /// Index of outbound links per page (url_path -> (is_index_file, links)).
     /// Used for building bidirectional link tracking during static builds.
     /// `is_index_file` is needed to correctly resolve relative URLs: non-index
@@ -481,12 +483,14 @@ impl Builder {
 
         let outside_links = mbr_core::outside_link::OutsideLinkContext::for_repo(&repo);
         let calendar_chrome = page_context::CalendarChrome::new(&config.calendar);
+        let fences = config.fence_rules();
         Ok(Builder {
             config,
             templates,
             output_dir,
             repo,
             oembed_cache,
+            fences,
             build_link_index,
             frontmatter_errors,
             page_template_errors,
@@ -1180,6 +1184,7 @@ impl Builder {
             &self.config.incomplete_markers,
             Some(self.repo.wikilink_index.clone()),
             self.config.raw_html,
+            &self.fences,
         )
         .map_err(|e| BuildError::RenderFailed {
             path: path.to_path_buf(),
@@ -1222,7 +1227,10 @@ impl Builder {
         // not written; the build fails once every page has been tried, so one
         // run lists every broken template.
         let note_label = || mbr_core::url_path::path_to_url(&info.raw_path);
-        let page_template = match mbr_core::page_template::requested_template(&frontmatter) {
+        let page_template = match mbr_core::page_template::requested_template_unless_disabled(
+            &frontmatter,
+            &self.config.page_templates_disabled_for,
+        ) {
             None => None,
             Some(requested) => match requested.and_then(|template| {
                 let vault = self.repo.vault();
@@ -3275,12 +3283,14 @@ mod tests {
 
         let outside_links = mbr_core::outside_link::OutsideLinkContext::for_repo(&repo);
         let calendar_chrome = page_context::CalendarChrome::new(&config.calendar);
+        let fences = config.fence_rules();
         Builder {
             config,
             templates,
             output_dir,
             repo,
             oembed_cache,
+            fences,
             build_link_index,
             frontmatter_errors,
             page_template_errors: Arc::new(ConcurrentHashMap::new()),

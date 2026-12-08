@@ -21,10 +21,10 @@ vi.mock('./dynamic-loader.ts', () => ({
   },
 }))
 
-import { hljsSettled } from './mbr-hljs.ts'
+import { HIGHLIGHT_SELECTOR, highlightableCodeBlocks, hljsSettled } from './mbr-hljs.ts'
 
-function stubHljs(): { highlightAll: ReturnType<typeof vi.fn> } {
-  const hljs = { highlightAll: vi.fn() }
+function stubHljs(): { highlightAll: ReturnType<typeof vi.fn>; configure: ReturnType<typeof vi.fn> } {
+  const hljs = { highlightAll: vi.fn(), configure: vi.fn() }
   vi.stubGlobal('hljs', hljs)
   return hljs
 }
@@ -93,6 +93,35 @@ describe('UNIT MbrHljsElement / hljsSettled', () => {
 
     expect(mocks.idleTasks).toHaveLength(0)
     expect(hljs.highlightAll).toHaveBeenCalledTimes(1)
+  })
+
+  it('never loads a language for a host-claimed block (no CDN fetch for "ledgeline")', async () => {
+    document.body.innerHTML =
+      '<pre data-mbr-claimed="ledgeline-report"><code class="language-ledgeline-report">balance</code></pre>'
+    stubHljs()
+    await mount()
+    expect(mocks.loadScript).not.toHaveBeenCalled()
+    expect(mocks.loadCss).not.toHaveBeenCalled()
+  })
+
+  it('highlights the other blocks and keeps hljs off the claimed ones', async () => {
+    document.body.innerHTML =
+      CODE +
+      '<details class="mbr-fence-collapsed"><summary>Show query</summary>' +
+      '<pre data-mbr-claimed="ledgeline-report"><code class="language-ledgeline-report">balance</code></pre></details>'
+    const hljs = stubHljs()
+    await mount()
+    expect(mocks.loadScript.mock.calls.map(([src]) => src)).toEqual(['/.mbr/hljs.js', '/.mbr/hljs.lang.rust.js'])
+    mocks.idleTasks[0]()
+    expect(hljs.configure).toHaveBeenCalledWith({ cssSelector: HIGHLIGHT_SELECTOR })
+    expect(hljs.highlightAll).toHaveBeenCalledTimes(1)
+  })
+
+  it('the highlight selector matches unclaimed blocks only', () => {
+    document.body.innerHTML = CODE + '<pre data-mbr-claimed="chart"><code class="language-chart">x</code></pre>'
+    const matched = [...document.querySelectorAll(HIGHLIGHT_SELECTOR)].map((el) => el.className)
+    expect(matched).toEqual(['language-rust'])
+    expect(highlightableCodeBlocks(document).map((el) => el.className)).toEqual(['language-rust'])
   })
 
   it('settles, not rejects, when hljs fails to load', async () => {

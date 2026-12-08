@@ -6,13 +6,7 @@ import { KBD_CSS } from './controls.js'
 import { calendarKeysEnabled, followPeriodicLink, openTodayDailyNote } from './calendar/periodic-nav.js'
 import { jumpToAdjacentHeading } from './heading-nav.js'
 import type { NavTab } from './mbr-fuzzy-nav.js'
-
-/**
- * Scroll amount constants.
- */
-const SCROLL_LINE = 40;  // j/k scroll amount (roughly one line)
-const SCROLL_HALF_PAGE = () => window.innerHeight / 2;
-const SCROLL_FULL_PAGE = () => window.innerHeight - 100; // Leave some context
+import { scrollHalfPage, scrollLine, scrollPage, scrollToBottom, scrollToTop } from './reading-actions.js'
 
 /**
  * Font size adjustment constants (percentage-based, matching Pico CSS breakpoint increments).
@@ -36,6 +30,20 @@ export function isInputTarget(e: KeyboardEvent): boolean {
   if (!target || !(target instanceof HTMLElement)) return false;
   const tagName = target.tagName.toLowerCase();
   return tagName === 'input' || tagName === 'textarea' || tagName === 'select' || target.isContentEditable;
+}
+
+/**
+ * Whether mbr's page-level shortcuts are on: the single keys and chords that
+ * act on the page or open a panel from it (`/`, `e`, `f`, `j`/`k`, `g g`, `p`,
+ * `-`, Ctrl+K, Ctrl+G, …). An app embedding mbr that owns the keyboard turns
+ * them off (`ServerConfig::page_shortcuts = false`, published as
+ * `__MBR_CONFIG__.pageShortcuts`). Keys a panel handles once it is open, and
+ * Reveal.js's keys while a deck plays, are not page shortcuts and keep
+ * working; the reading actions stay callable as `window.mbr.scroll*`
+ * (reading-actions.ts). On unless the page says `false`.
+ */
+export function arePageShortcutsEnabled(): boolean {
+  return window.__MBR_CONFIG__?.pageShortcuts !== false;
 }
 
 /**
@@ -101,6 +109,7 @@ export function isModalOpen(): boolean {
 export function isPlayKey(e: KeyboardEvent): boolean {
   return (
     (e.key === 'p' || e.key === 'P') &&
+    arePageShortcutsEnabled() &&
     // A held key's auto-repeat is not a second press: once the deck is up,
     // `p` is Reveal's "previous slide", and once a flashcard deck is open it
     // owns the keyboard.
@@ -145,17 +154,6 @@ function toggleInfoPanel(): void {
   const checkbox = document.getElementById('info-panel-toggle') as HTMLInputElement | null;
   if (checkbox) {
     checkbox.checked = !checkbox.checked;
-  }
-}
-
-/**
- * Scroll a target element or window by a given amount.
- */
-function scrollBy(target: Element | Window, amount: number) {
-  if (target instanceof Window) {
-    target.scrollBy({ top: amount, behavior: 'smooth' });
-  } else {
-    target.scrollBy({ top: amount, behavior: 'smooth' });
   }
 }
 
@@ -378,7 +376,7 @@ export class MbrKeysElement extends LitElement {
     // Handle ? for help. Skipped while typing in an input/textarea/select/
     // contenteditable so a literal "?" can still be typed (editor, search box,
     // rename and picker fields all live behind this document-level listener).
-    if (e.key === '?' && !e.ctrlKey && !e.metaKey && !isInputTarget(e)) {
+    if (e.key === '?' && !e.ctrlKey && !e.metaKey && !isInputTarget(e) && arePageShortcutsEnabled()) {
       e.preventDefault();
       this._helpOpen = !this._helpOpen;
       return;
@@ -403,6 +401,12 @@ export class MbrKeysElement extends LitElement {
 
     // Don't process other keys when help is open
     if (this._helpOpen) {
+      return;
+    }
+
+    // An embedding app owns the page's keys (only Esc, above, still closes
+    // what is open). See arePageShortcutsEnabled.
+    if (!arePageShortcutsEnabled()) {
       return;
     }
 
@@ -460,28 +464,28 @@ export class MbrKeysElement extends LitElement {
         case 'd': // Ctrl+d - half page down
           if (!e.metaKey) { // Don't override Cmd+D (bookmark)
             e.preventDefault();
-            scrollBy(window, SCROLL_HALF_PAGE());
+            scrollHalfPage(1);
           }
           return;
 
         case 'u': // Ctrl+u - half page up
           if (!e.metaKey) {
             e.preventDefault();
-            scrollBy(window, -SCROLL_HALF_PAGE());
+            scrollHalfPage(-1);
           }
           return;
 
         case 'f': // Ctrl+f - full page down, macOS only (see isMacPlatform)
           if (!e.metaKey && isMacPlatform()) {
             e.preventDefault();
-            scrollBy(window, SCROLL_FULL_PAGE());
+            scrollPage(1);
           }
           return;
 
         case 'b': // Ctrl+b - full page up
           if (!e.metaKey) {
             e.preventDefault();
-            scrollBy(window, -SCROLL_FULL_PAGE());
+            scrollPage(-1);
           }
           return;
       }
@@ -498,7 +502,7 @@ export class MbrKeysElement extends LitElement {
     if (e.key === 'g' && !e.shiftKey && !isModalOpen()) {
       if (this._lastKey === 'g' && now - this._lastKeyTime < 500) {
         e.preventDefault();
-        window.scrollTo({ top: 0, behavior: 'smooth' });
+        scrollToTop();
         this._lastKey = '';
         return;
       }
@@ -536,21 +540,21 @@ export class MbrKeysElement extends LitElement {
       case 'j': // Scroll down (main page only, modals handle their own j/k)
         if (!isModalOpen()) {
           e.preventDefault();
-          scrollBy(window, SCROLL_LINE);
+          scrollLine(1);
         }
         break;
 
       case 'k': // Scroll up (main page only)
         if (!isModalOpen()) {
           e.preventDefault();
-          scrollBy(window, -SCROLL_LINE);
+          scrollLine(-1);
         }
         break;
 
       case 'G': // Go to bottom (shift+g, main page only)
         if (e.shiftKey && !isModalOpen()) {
           e.preventDefault();
-          window.scrollTo({ top: document.body.scrollHeight, behavior: 'smooth' });
+          scrollToBottom();
         }
         break;
 

@@ -99,6 +99,17 @@ h1 {
 
 This file is loaded **after** the default theme, so your rules take precedence.
 
+When an app that [embeds mbr](../reference/embedding/#theming-mbr-pages)
+sets its own theme colours, those come just before `user.css` and are marked
+`!important`. To override one of them, mark yours `!important` too:
+
+```css
+/* .mbr/user.css */
+:root {
+  --pico-primary: #8B5CF6 !important;
+}
+```
+
 That also holds for stylesheets mbr loads on demand — KaTeX, highlight.js and
 reveal.js are fetched only on pages that need them, and they are inserted
 *before* `user.css` so they cannot outrank it.

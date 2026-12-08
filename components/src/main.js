@@ -7,6 +7,9 @@ export * from './mbr-sidebar-trigger.ts';
 export * from './mbr-search.ts';
 export * from './mbr-nav.ts';
 export * from './mbr-keys.ts';
+// window.mbr.scroll*: the reading actions, for a host that turns the page
+// shortcuts off (ServerConfig::page_shortcuts).
+export * from './reading-actions.ts';
 export * from './mbr-fuzzy-nav.ts';
 export * from './mbr-find-bar.ts';
 export * from './mbr-live-reload.ts';

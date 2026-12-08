@@ -777,6 +777,32 @@ pub struct Config {
     /// Default: `["TK", "TODO", "FIXME", "XXX"]`.
     #[serde(default = "default_incomplete_markers")]
     pub incomplete_markers: Vec<String>,
+    /// Fence languages an embedding app renders itself
+    /// ([`crate::fences`]): such a fence becomes `<pre data-mbr-claimed="LANG">`
+    /// and mbr does not highlight it (nor treat it as mermaid or math).
+    /// Default: none.
+    #[serde(default)]
+    pub claimed_languages: Vec<String>,
+    /// Fences rendered folded inside `<details class="mbr-fence-collapsed">`,
+    /// by language and note `type:` ([`crate::fences::CollapsedFence`]).
+    /// Default: `ledgeline-report` fences on `type: report` notes. `[]` turns
+    /// it off.
+    #[serde(default = "crate::fences::default_collapsed_fences")]
+    pub collapsed_fences: Vec<crate::fences::CollapsedFence>,
+    /// Regions between two marker comments rendered folded inside
+    /// `<details class="mbr-region-collapsed">`, by note `type:`
+    /// ([`crate::fences::CollapsedRegion`]). Default:
+    /// `ledgeline-report:data` … `/ledgeline-report:data` on `type: report`
+    /// notes. `[]` turns it off.
+    #[serde(default = "crate::fences::default_collapsed_regions")]
+    pub collapsed_regions: Vec<crate::fences::CollapsedRegion>,
+    /// Note types whose per-note page template (`template:`) is ignored:
+    /// such a note renders with `index.html`, as if it named none
+    /// ([`crate::page_template::requested_template_unless_disabled`]).
+    /// Compared trimmed, ignoring ASCII case; `"*"` means every note.
+    /// Default: none.
+    #[serde(default)]
+    pub page_templates_disabled_for: Vec<String>,
     /// Enable incomplete-block marking. `None` = mode default (on for
     /// server/GUI, off for static build). CLI flags
     /// `--mark-incomplete` / `--no-mark-incomplete` force a value.
@@ -1078,6 +1104,10 @@ impl Default for Config {
             title_suffix: String::new(),
             base_url: default_base_url(),
             incomplete_markers: default_incomplete_markers(),
+            claimed_languages: Vec::new(),
+            collapsed_fences: crate::fences::default_collapsed_fences(),
+            collapsed_regions: crate::fences::default_collapsed_regions(),
+            page_templates_disabled_for: Vec::new(),
             mark_incomplete: None,
             tasks_enabled: true, // Task browser enabled by default (server/GUI only)
             review_enabled: true, // `data-mbr-line` emitted by default (server/GUI only)
@@ -1979,6 +2009,13 @@ fn invalid_static_folder(value: &str, reason: &str) -> ConfigError {
 }
 
 impl Config {
+    /// The fence rules of `claimed_languages` and `collapsed_fences`
+    /// ([`crate::fences`]), for a render.
+    pub fn fence_rules(&self) -> crate::fences::FenceRules {
+        crate::fences::FenceRules::new(&self.claimed_languages, &self.collapsed_fences)
+            .with_regions(&self.collapsed_regions)
+    }
+
     /// Whether `other` configures the same thing as `self`, field for field
     /// (compared in serialized form, so the `#[serde(skip)]` fields — the
     /// CLI-named hidden directories and the mount switch, which come from the
@@ -2373,6 +2410,68 @@ mod tests {
             .extract()
             .unwrap();
         assert_eq!(config.gui_menu_bar, MenuBarVisibility::Always);
+    }
+
+    #[test]
+    fn test_fence_settings_from_config_file() {
+        let defaults = Config::default();
+        assert!(defaults.claimed_languages.is_empty());
+        assert_eq!(
+            defaults.collapsed_fences,
+            crate::fences::default_collapsed_fences()
+        );
+
+        let config: Config = Figment::from(Serialized::defaults(Config::default()))
+            .merge(Toml::string(
+                "claimed_languages = [\"ledgeline-report\"]\n\
+                 [[collapsed_fences]]\nlanguage = \"sql\"\nnote_types = [\"report\"]\n\
+                 [[collapsed_fences]]\nlanguage = \"dot\"\nsummary = \"Show graph source\"\n",
+            ))
+            .extract()
+            .unwrap();
+        assert_eq!(config.claimed_languages, ["ledgeline-report"]);
+        assert_eq!(
+            config.collapsed_fences,
+            [
+                crate::fences::CollapsedFence {
+                    language: "sql".to_string(),
+                    note_types: vec!["report".to_string()],
+                    summary: None,
+                },
+                crate::fences::CollapsedFence {
+                    language: "dot".to_string(),
+                    note_types: vec![],
+                    summary: Some("Show graph source".to_string()),
+                },
+            ]
+        );
+
+        let off: Config = Figment::from(Serialized::defaults(Config::default()))
+            .merge(Toml::string("collapsed_fences = []"))
+            .extract()
+            .unwrap();
+        assert!(off.collapsed_fences.is_empty());
+
+        assert_eq!(
+            Config::default().collapsed_regions,
+            crate::fences::default_collapsed_regions()
+        );
+        let regions: Config = Figment::from(Serialized::defaults(Config::default()))
+            .merge(Toml::string(
+                "[[collapsed_regions]]\nstart = \"a\"\nend = \"/a\"\nnote_types = [\"dash\"]\n",
+            ))
+            .extract()
+            .unwrap();
+        assert_eq!(
+            regions.collapsed_regions,
+            [crate::fences::CollapsedRegion {
+                start: "a".to_string(),
+                end: "/a".to_string(),
+                summary: None,
+                note_types: vec!["dash".to_string()],
+            }]
+        );
+        assert_eq!(regions.fence_rules().regions_for(Some("dash")).count(), 1);
     }
 
     #[test]

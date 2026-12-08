@@ -5,7 +5,10 @@
  * only the HLJS core, CSS, and required language modules. Languages not embedded
  * locally are fetched from CDN.
  *
- * Detection: <code class="language-*"> elements
+ * Detection: <code class="language-*"> elements, except inside a block an
+ * embedding app claimed (`<pre data-mbr-claimed="LANG">`, `claimed_languages`
+ * in config): the app renders those itself, so they are neither highlighted
+ * nor used to pick a language to load.
  */
 import { LitElement, nothing } from 'lit'
 import { customElement } from 'lit/decorators.js'
@@ -16,7 +19,24 @@ import { scheduleRenderTask } from './export-mode.ts'
 interface WindowWithHljs extends Window {
   hljs?: {
     highlightAll: () => void
+    configure?: (options: { cssSelector?: string }) => void
   }
+}
+
+/** The attribute `html.rs` puts on the `<pre>` of a host-claimed fence. */
+export const CLAIMED_ATTR = 'data-mbr-claimed'
+
+/**
+ * What `highlightAll()` highlights: hljs's default (`pre code`) minus the
+ * blocks a host claimed.
+ */
+export const HIGHLIGHT_SELECTOR = `pre:not([${CLAIMED_ATTR}]) code`
+
+/** The page's code blocks with a language class, minus host-claimed ones. */
+export function highlightableCodeBlocks(root: ParentNode): Element[] {
+  return [...root.querySelectorAll('code[class*="language-"]')].filter(
+    (el) => !el.closest(`[${CLAIMED_ATTR}]`)
+  )
 }
 
 /** Languages embedded locally (matches embedded_hljs.rs) */
@@ -75,8 +95,8 @@ export class MbrHljsElement extends LitElement {
       if (this._initialized) return
       this._initialized = true
 
-      // Find all code blocks with language classes
-      const codeBlocks = document.querySelectorAll('code[class*="language-"]')
+      // Find all code blocks with language classes, minus host-claimed ones
+      const codeBlocks = highlightableCodeBlocks(document)
       if (codeBlocks.length === 0) return
 
       // Extract unique languages needed
@@ -117,6 +137,7 @@ export class MbrHljsElement extends LitElement {
       scheduleRenderTask(() => {
         try {
           const hljs = (window as WindowWithHljs).hljs
+          hljs?.configure?.({ cssSelector: HIGHLIGHT_SELECTOR })
           hljs?.highlightAll()
         } finally {
           resolve()
@@ -129,7 +150,7 @@ export class MbrHljsElement extends LitElement {
    * Extract unique language names from code block class attributes.
    * Handles both "language-X" and "lang-X" patterns.
    */
-  private _extractLanguages(codeBlocks: NodeListOf<Element>): Set<string> {
+  private _extractLanguages(codeBlocks: readonly Element[]): Set<string> {
     const langs = new Set<string>()
     codeBlocks.forEach((el) => {
       // Match language-X or lang-X patterns

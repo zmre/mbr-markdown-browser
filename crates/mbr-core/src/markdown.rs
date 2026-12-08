@@ -1965,6 +1965,10 @@ pub struct RenderOptions<'a> {
     /// config). Applied to the parser's events only, never to mbr's own
     /// markup; see [`crate::raw_html`].
     pub raw_html: crate::raw_html::RawHtmlPolicy,
+    /// Claimed fence languages and collapsed fences (`claimed_languages`,
+    /// `collapsed_fences` in config; see [`crate::fences`]).
+    /// [`crate::fences::FenceRules::NONE`] changes nothing.
+    pub fences: crate::fences::FenceRules,
 }
 
 /// Rewrites the URL-valued Reveal.js background attributes of every
@@ -2283,6 +2287,7 @@ fn finish_render(
     // Read before `opts` is taken apart by pass 2.
     let math_fences = opts.math_fences;
     let raw_html = opts.raw_html;
+    let fences = opts.fences;
 
     // A gist embed is a `<script>` from gist.github.com: under a raw-HTML
     // policy that keeps an author's scripts out, a bare gist URL must not
@@ -2309,6 +2314,8 @@ fn finish_render(
     // their Reveal.js background URLs get the same rewrite as an image source.
     let section_attrs =
         transform_section_background_urls(section_attrs, &state.link_transform_config);
+    // A grid layout from frontmatter takes each section's `area=` (crate::grid).
+    let (section_attrs, grid) = grid_sections(&state.metadata_parsed, section_attrs, file);
     // Author attributes on an element mbr writes: no event handlers or script
     // URLs unless raw HTML passes through.
     let section_attrs = crate::raw_html::filter_section_attrs(section_attrs, raw_html);
@@ -2316,13 +2323,31 @@ fn finish_render(
     // Pass 3 (optional): highlight TK/TODO/FIXME/XXX. Off by default in build
     // mode. It also re-keys `block_lines` onto its own output; skipping it
     // leaves the pass-1 keying, which is correct because passes 1 and 2 are 1:1.
-    let processed_events = match &marker_rule {
+    let mut processed_events = match &marker_rule {
         Some(rule) => mark_incomplete_blocks(processed_events, rule, &text_lines, &mut block_lines),
         None => processed_events,
     };
 
+    // The note's `type:`, which decides which fences render collapsed. Only
+    // looked up when a rule could use it.
+    let note_type = if fences == crate::fences::FenceRules::NONE {
+        None
+    } else {
+        note_type_of(&state.metadata_parsed)
+    };
+    // Collapsed regions between marker comments, and the raw-HTML policy for
+    // any marker that does not bound one (crate::fences).
+    resolve_region_markers(
+        &mut processed_events,
+        &fences,
+        note_type.as_deref(),
+        raw_html,
+    );
     let html_config = crate::html::HtmlConfig {
         enable_math_fences: math_fences,
+        fences,
+        note_type,
+        grid,
         ..crate::html::HtmlConfig::mbr_with_attrs_and_block_lines(
             section_attrs,
             block_lines.into_entries(),
@@ -2338,6 +2363,189 @@ fn finish_render(
         headings,
         has_h1,
     )
+}
+
+/// The marker-comment HTML blocks of `events` (`Start(HtmlBlock)`, the
+/// comment, `End(HtmlBlock)`), by index of the comment and its name.
+fn marker_blocks(events: &[Event<'_>]) -> Vec<(usize, String)> {
+    events
+        .windows(3)
+        .enumerate()
+        .filter_map(|(i, window)| match window {
+            [
+                Event::Start(Tag::HtmlBlock),
+                Event::Html(html),
+                Event::End(TagEnd::HtmlBlock),
+            ] => crate::fences::marker_name(html).map(|name| (i + 1, name.to_string())),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Whether the events strictly between two markers are whole blocks at one
+/// level: every `Start` closed by its `End` inside, none closing an element
+/// opened before, and no top-level `---` (which would end the `<section>`
+/// inside the `<details>`).
+fn encloses_whole_blocks(events: &[Event<'_>]) -> bool {
+    let mut depth: usize = 0;
+    for event in events {
+        match event {
+            Event::Start(_) => depth += 1,
+            Event::End(_) => match depth.checked_sub(1) {
+                Some(d) => depth = d,
+                None => return false,
+            },
+            Event::Rule if depth == 0 => return false,
+            _ => {}
+        }
+    }
+    depth == 0
+}
+
+/// Turns each properly enclosed collapsed region (crate::fences) into a
+/// closed `<details>`, by rewriting its two marker comments in place (the
+/// event count is unchanged, so source-line keys stay aligned). A marker
+/// that bounds no region — another note type, no partner, nested in a region
+/// of the same kind, or not enclosing whole blocks — gets exactly what the
+/// raw-HTML policy would have made of it: kept (passthrough), else nothing
+/// (sanitize drops a comment; escape shows no comment text).
+fn resolve_region_markers(
+    events: &mut [Event<'_>],
+    fences: &crate::fences::FenceRules,
+    note_type: Option<&str>,
+    raw_html: crate::raw_html::RawHtmlPolicy,
+) {
+    let markers = marker_blocks(events);
+    if markers.is_empty() {
+        return;
+    }
+    let regions: Vec<&crate::fences::CollapsedRegion> = fences.regions_for(note_type).collect();
+    let mut used = vec![false; markers.len()];
+    for region in &regions {
+        // This region's markers in order. A group runs from a start at depth
+        // 0 back to depth 0; only a group of exactly one start and one end
+        // is a region. Deeper groups (nested), a stray end and an
+        // unterminated start collapse nothing.
+        let mut group: Vec<usize> = Vec::new();
+        let mut depth: usize = 0;
+        for (index, (_, name)) in markers.iter().enumerate() {
+            if used[index] {
+                continue;
+            }
+            if *name == region.start {
+                depth += 1;
+                group.push(index);
+            } else if *name == region.end && depth > 0 {
+                depth -= 1;
+                group.push(index);
+                if depth == 0 {
+                    if let [open, close] = group[..] {
+                        let (start, end) = (markers[open].0, markers[close].0);
+                        if encloses_whole_blocks(&events[start + 2..end - 1]) {
+                            let summary = pulldown_cmark_escape_text(region.summary_text());
+                            events[start] = Event::Html(CowStr::from(format!(
+                                "<details class=\"mbr-region-collapsed\"><summary>{summary}</summary>\n"
+                            )));
+                            events[end] = Event::Html(CowStr::from("</details>\n"));
+                            used[open] = true;
+                            used[close] = true;
+                        }
+                    }
+                    group.clear();
+                }
+            }
+        }
+    }
+    if raw_html == crate::raw_html::RawHtmlPolicy::Passthrough {
+        return;
+    }
+    // Sanitize drops a comment and Escape shows nothing of one
+    // (`raw_html::escape_fragment`), so a lone marker block was nothing.
+    for (index, (at, _)) in markers.iter().enumerate() {
+        if !used[index] {
+            events[*at] = Event::Html(CowStr::Borrowed(""));
+        }
+    }
+}
+
+/// `text` escaped for HTML element content.
+fn pulldown_cmark_escape_text(text: &str) -> String {
+    let mut escaped = String::with_capacity(text.len());
+    // Writing to a String cannot fail.
+    let _ = pulldown_cmark_escape::escape_html_body_text(&mut escaped, text);
+    escaped
+}
+
+/// A note's `type:` from its parsed frontmatter, trimmed; `None` when it has
+/// none, it is blank or it is not a string.
+fn note_type_of(metadata: &Option<Yaml>) -> Option<String> {
+    frontmatter_string(metadata, "type")
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+}
+
+/// The string value of the top-level frontmatter `key`, if it is one.
+fn frontmatter_string<'y>(metadata: &'y Option<Yaml>, key: &str) -> Option<&'y str> {
+    let Some(Yaml::Hash(map)) = metadata else {
+        return None;
+    };
+    match map.get(&Yaml::String(key.to_string())) {
+        Some(Yaml::String(value)) => Some(value),
+        _ => None,
+    }
+}
+
+/// The note's grid layout ([`crate::grid`]) from its `grid-template` and
+/// `grid-gap` frontmatter, and the section attributes without the `area=`
+/// each section used to pick its area. Without a `grid-template` (or with
+/// one that is refused, logged at WARN naming `file`), the attributes are
+/// returned untouched and there is no grid.
+fn grid_sections(
+    metadata: &Option<Yaml>,
+    mut section_attrs: HashMap<usize, ParsedAttrs>,
+    file: &Path,
+) -> (
+    HashMap<usize, ParsedAttrs>,
+    Option<crate::html::GridSections>,
+) {
+    let Some(template) = frontmatter_string(metadata, "grid-template") else {
+        return (section_attrs, None);
+    };
+    let gap = frontmatter_string(metadata, "grid-gap");
+    let layout = match crate::grid::GridLayout::new(template, gap) {
+        Ok(layout) => layout,
+        Err(error) => {
+            tracing::warn!("{}: grid layout ignored: {error}", file.display());
+            return (section_attrs, None);
+        }
+    };
+    let explicit: HashMap<usize, String> = section_attrs
+        .iter_mut()
+        .filter_map(|(index, attrs)| {
+            let at = attrs
+                .attrs
+                .iter()
+                .position(|(key, _)| key.eq_ignore_ascii_case("area"))?;
+            let (_, value) = attrs.attrs.remove(at);
+            let name = value.unwrap_or_default();
+            if crate::grid::is_area_name(&name) {
+                Some((*index, name))
+            } else {
+                tracing::warn!(
+                    "{}: {}",
+                    file.display(),
+                    crate::grid::GridError::AreaName { name }
+                );
+                None
+            }
+        })
+        .collect();
+    let grid = crate::html::GridSections {
+        container_style: layout.container_style(),
+        areas: layout.section_areas(&explicit),
+    };
+    (section_attrs, Some(grid))
 }
 
 /// Renders markdown text to HTML, synchronously and without network access.
@@ -2453,6 +2661,7 @@ pub async fn render_with_cache(
         wikilink_index,
         math_fences: true,
         raw_html: crate::raw_html::RawHtmlPolicy::Passthrough,
+        fences: crate::fences::FenceRules::NONE,
     };
     render_text_with_cache(&raw_markdown_input, &file, opts).await
 }
@@ -2492,6 +2701,7 @@ pub async fn render_from_vault_with_cache(
         wikilink_index,
         math_fences: true,
         raw_html: crate::raw_html::RawHtmlPolicy::Passthrough,
+        fences: crate::fences::FenceRules::NONE,
     };
     render_text_with_cache(&raw_markdown_input, &file, opts).await
 }
@@ -3220,6 +3430,7 @@ pub fn render_sync(
             wikilink_index,
             math_fences: true,
             raw_html: crate::raw_html::RawHtmlPolicy::Passthrough,
+            fences: crate::fences::FenceRules::NONE,
         },
     )
 }
@@ -3242,6 +3453,7 @@ pub fn render_sync_from_vault(
     incomplete_markers: &[String],
     wikilink_index: Option<Arc<WikilinkIndex>>,
     raw_html: crate::raw_html::RawHtmlPolicy,
+    fences: &crate::fences::FenceRules,
 ) -> Result<MarkdownRenderResult, MarkdownError> {
     let raw_markdown_input = read_source(vault, &file)?;
     render_str(
@@ -3261,6 +3473,7 @@ pub fn render_sync_from_vault(
             wikilink_index,
             math_fences: true,
             raw_html,
+            fences: fences.clone(),
         },
     )
 }
@@ -4272,6 +4485,7 @@ mod tests {
             wikilink_index: None,
             math_fences: true,
             raw_html: crate::raw_html::RawHtmlPolicy::Passthrough,
+            fences: crate::fences::FenceRules::NONE,
         }
     }
 
@@ -7548,6 +7762,276 @@ https://gist.github.com/rpinna/b97f8505940f255e8ebbd9a17c76f3ea
         assert_eq!(html.matches("mbr-incomplete").count(), 1, "{html}");
     }
 
+    fn render_plain(source: &str) -> String {
+        let root = Path::new("/nonexistent-mbr-test-root");
+        render_str(source, &root.join("note.md"), plain_options(root, true))
+            .unwrap()
+            .html
+    }
+
+    #[test]
+    fn grid_template_lays_sections_out_in_area_order() {
+        let html = render_plain(
+            "---\ngrid-template: '\"head head\" \"left right\" / 1fr 2fr'\ngrid-gap: 1rem\n---\n\
+             # Title\n\n---\n\nLeft\n\n---\n\nRight\n\n---\n\nExtra\n",
+        );
+        assert!(
+            html.starts_with(
+                "<div class=\"mbr-grid-container\"><div class=\"mbr-grid\" style=\"--mbr-grid-template: &quot;head head&quot; &quot;left right&quot; / 1fr 2fr; --mbr-grid-gap: 1rem\">\n\
+                 <section style=\"--mbr-grid-area: head\">\n"
+            ),
+            "{html}"
+        );
+        assert!(
+            html.contains("<section style=\"--mbr-grid-area: left\">\n<p>Left</p>"),
+            "{html}"
+        );
+        assert!(
+            html.contains("<section style=\"--mbr-grid-area: right\">\n<p>Right</p>"),
+            "{html}"
+        );
+        // Out of names: placed automatically.
+        assert!(html.contains("<section>\n<p>Extra</p>"), "{html}");
+        assert!(html.ends_with("</section>\n</div></div>\n"), "{html}");
+    }
+
+    #[test]
+    fn an_area_attribute_overrides_the_order_and_is_not_emitted() {
+        let html = render_plain(
+            "---\ngrid-template: '\"a b\" \"c c\"'\n---\nFirst\n\n--- {area=c .wide}\n\nSecond\n\n---\n\nThird\n",
+        );
+        assert!(
+            html.contains("<section style=\"--mbr-grid-area: a\">\n<p>First</p>"),
+            "{html}"
+        );
+        assert!(
+            html.contains("<section class=\"wide\" style=\"--mbr-grid-area: c\">\n<p>Second</p>"),
+            "{html}"
+        );
+        assert!(
+            html.contains("<section style=\"--mbr-grid-area: b\">\n<p>Third</p>"),
+            "{html}"
+        );
+        assert!(!html.contains("area=\""), "{html}");
+    }
+
+    #[test]
+    fn an_author_style_keeps_its_declarations_beside_the_area() {
+        let html = render_plain(
+            "---\ngrid-template: '\"a\" \"b\"'\n---\nOne\n\n--- {style=\"color: red;\"}\n\nTwo\n",
+        );
+        assert!(
+            html.contains("<section style=\"color: red; --mbr-grid-area: b\">"),
+            "{html}"
+        );
+    }
+
+    #[test]
+    fn a_refused_grid_template_renders_as_without_one() {
+        let plain = render_plain("# T\n\n--- {area=a}\n\nB\n");
+        for template in [
+            "'\"a\"; color: red'",
+            "url(x)",
+            "'\"a\" } body {'",
+            "[1, 2]",
+        ] {
+            let html = render_plain(&format!(
+                "---\ngrid-template: {template}\n---\n# T\n\n--- {{area=a}}\n\nB\n"
+            ));
+            assert!(!html.contains("mbr-grid"), "{template}: {html}");
+            assert_eq!(html, plain, "{template}");
+        }
+        // Without a grid an `area=` attribute is an ordinary attribute, as before.
+        assert!(plain.contains("<section area=\"a\">"), "{plain}");
+    }
+
+    #[test]
+    fn a_bad_area_name_is_dropped_and_the_section_placed_in_order() {
+        let html =
+            render_plain("---\ngrid-template: '\"a b\"'\n---\nOne\n\n--- {area=\"x;y\"}\n\nTwo\n");
+        assert!(
+            html.contains("<section style=\"--mbr-grid-area: b\">\n<p>Two</p>"),
+            "{html}"
+        );
+        assert!(!html.contains("x;y"), "{html}");
+    }
+
+    /// Renders with the default collapsed regions (and no other rules).
+    fn render_regions(source: &str, policy: crate::raw_html::RawHtmlPolicy) -> String {
+        let root = Path::new("/nonexistent-mbr-test-root");
+        render_str(
+            source,
+            &root.join("note.md"),
+            RenderOptions {
+                raw_html: policy,
+                fences: crate::fences::FenceRules::NONE
+                    .with_regions(&crate::fences::default_collapsed_regions()),
+                ..plain_options(root, true)
+            },
+        )
+        .unwrap()
+        .html
+    }
+
+    /// The same source rendered with no region rules: what it rendered as
+    /// before collapsed regions existed.
+    fn render_without_regions(source: &str, policy: crate::raw_html::RawHtmlPolicy) -> String {
+        let root = Path::new("/nonexistent-mbr-test-root");
+        render_str(
+            source,
+            &root.join("note.md"),
+            RenderOptions {
+                raw_html: policy,
+                ..plain_options(root, true)
+            },
+        )
+        .unwrap()
+        .html
+    }
+
+    const DATA_REGION: &str = "Spending by month.\n\n<!-- ledgeline-report:data -->\n| Month | Total |\n|---|---|\n| Jan | 10 |\n<!-- /ledgeline-report:data -->\n\n![chart](chart.svg)\n";
+
+    #[test]
+    fn a_data_region_on_a_report_note_is_collapsed() {
+        use crate::raw_html::RawHtmlPolicy::*;
+        for policy in [Passthrough, Sanitize, Escape] {
+            let html = render_regions(&format!("---\ntype: report\n---\n{DATA_REGION}"), policy);
+            let open = html
+                .find("<details class=\"mbr-region-collapsed\"><summary>Show data</summary>\n")
+                .unwrap_or_else(|| panic!("{policy:?}: {html}"));
+            let close = html.find("</details>").expect("closed");
+            let table = html.find("<table>").expect("the table");
+            assert!(open < table && table < close, "{policy:?}: {html}");
+            // The chart after it stays visible, and so does the prose before.
+            assert!(html[close..].contains("<img"), "{policy:?}: {html}");
+            assert!(html[..open].contains("Spending by month."));
+            assert!(
+                !html.contains("ledgeline-report:data"),
+                "{policy:?}: {html}"
+            );
+        }
+    }
+
+    #[test]
+    fn data_regions_render_as_before_where_they_do_not_apply() {
+        use crate::raw_html::RawHtmlPolicy::*;
+        let cases = [
+            // Another note type, and no type at all.
+            format!("---\ntype: note\n---\n{DATA_REGION}"),
+            DATA_REGION.to_string(),
+            // No end marker.
+            "---\ntype: report\n---\n<!-- ledgeline-report:data -->\n| a |\n|---|\n| 1 |\n".to_string(),
+            // A stray end marker.
+            "---\ntype: report\n---\n| a |\n|---|\n| 1 |\n<!-- /ledgeline-report:data -->\n".to_string(),
+            // Nested regions of the same kind: nothing collapses.
+            "---\ntype: report\n---\n<!-- ledgeline-report:data -->\n\nA\n\n<!-- ledgeline-report:data -->\n\nB\n\n<!-- /ledgeline-report:data -->\n\nC\n\n<!-- /ledgeline-report:data -->\n".to_string(),
+            // Across a section break.
+            "---\ntype: report\n---\n<!-- ledgeline-report:data -->\n\nA\n\n---\n\nB\n\n<!-- /ledgeline-report:data -->\n".to_string(),
+            // Markers at different levels (one inside a list).
+            "---\ntype: report\n---\n- <!-- ledgeline-report:data -->\n\n  x\n\n<!-- /ledgeline-report:data -->\n".to_string(),
+            // A table with no markers.
+            "---\ntype: report\n---\n| a |\n|---|\n| 1 |\n".to_string(),
+        ];
+        for source in &cases {
+            for policy in [Passthrough, Sanitize, Escape] {
+                let html = render_regions(source, policy);
+                assert!(
+                    !html.contains("mbr-region-collapsed"),
+                    "{policy:?} {source:?}: {html}"
+                );
+                assert_eq!(
+                    html,
+                    render_without_regions(source, policy),
+                    "{policy:?} {source:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_stray_marker_under_sanitize_or_escape_is_nothing_as_before() {
+        use crate::raw_html::RawHtmlPolicy::*;
+        // Before regions, these policies dropped a comment-only block whole.
+        for policy in [Sanitize, Escape] {
+            let with = render_regions("A\n\n<!-- /ledgeline-report:data -->\n\nB\n", policy);
+            let without = render_regions("A\n\nB\n", policy);
+            assert_eq!(with, without, "{policy:?}");
+        }
+        // Passthrough keeps the comment, as it always did.
+        let kept = render_regions("A\n\n<!-- ledgeline-report:data -->\n\nB\n", Passthrough);
+        assert!(kept.contains("<!-- ledgeline-report:data -->"), "{kept}");
+    }
+
+    #[test]
+    fn two_regions_and_a_custom_summary() {
+        let root = Path::new("/nonexistent-mbr-test-root");
+        let regions = [crate::fences::CollapsedRegion {
+            start: "raw".into(),
+            end: "/raw".into(),
+            summary: Some("Raw <numbers>".into()),
+            note_types: vec![],
+        }];
+        let html = render_str(
+            "<!-- raw -->\n\nOne\n\n<!-- /raw -->\n\nMiddle\n\n<!-- raw -->\n\nTwo\n\n<!-- /raw -->\n",
+            &root.join("note.md"),
+            RenderOptions {
+                fences: crate::fences::FenceRules::NONE.with_regions(&regions),
+                ..plain_options(root, true)
+            },
+        )
+        .unwrap()
+        .html;
+        assert_eq!(
+            html.matches(
+                "<details class=\"mbr-region-collapsed\"><summary>Raw &lt;numbers&gt;</summary>"
+            )
+            .count(),
+            2,
+            "{html}"
+        );
+        let middle = html.find("Middle").unwrap();
+        assert!(
+            html[..middle].ends_with("</details>\n<p>") || html[..middle].contains("</details>")
+        );
+        assert!(!html[middle..html.find("Two").unwrap()].contains("</details>"));
+    }
+
+    #[test]
+    fn collapsed_fences_follow_the_frontmatter_type() {
+        let root = Path::new("/nonexistent-mbr-test-root");
+        let fences =
+            crate::fences::FenceRules::new(&[], &crate::fences::default_collapsed_fences());
+        let render = |source: &str| {
+            render_str(
+                source,
+                &root.join("note.md"),
+                RenderOptions {
+                    fences: fences.clone(),
+                    ..plain_options(root, true)
+                },
+            )
+            .unwrap()
+            .html
+        };
+        let fence = "```ledgeline-report\nbalance\n```\n";
+        for front in ["---\ntype: report\n---\n", "---\ntype: \" Report \"\n---\n"] {
+            let html = render(&format!("{front}{fence}"));
+            assert!(
+                html.contains("<details class=\"mbr-fence-collapsed\">"),
+                "{front}: {html}"
+            );
+        }
+        for front in [
+            "",
+            "---\ntype: note\n---\n",
+            "---\ntype: [report]\n---\n",
+            "---\ntitle: x\n---\n",
+        ] {
+            let html = render(&format!("{front}{fence}"));
+            assert!(!html.contains("<details"), "{front}: {html}");
+        }
+    }
+
     #[test]
     fn math_fences_off_render_code_blocks() {
         let root = Path::new("/nonexistent-mbr-test-root");
@@ -9923,6 +10407,7 @@ https://gist.github.com/rpinna/b97f8505940f255e8ebbd9a17c76f3ea
             &[],
             None,
             crate::raw_html::RawHtmlPolicy::Passthrough,
+            &crate::fences::FenceRules::NONE,
         )
         .expect("render through the vault");
         let source = String::from_utf8(vault.contents("docs/page.md").unwrap()).unwrap();
@@ -9943,6 +10428,7 @@ https://gist.github.com/rpinna/b97f8505940f255e8ebbd9a17c76f3ea
                 wikilink_index: None,
                 math_fences: true,
                 raw_html: crate::raw_html::RawHtmlPolicy::Passthrough,
+                fences: crate::fences::FenceRules::NONE,
             },
         )
         .unwrap();
@@ -10151,6 +10637,7 @@ mod proptests {
             wikilink_index: None,
             math_fences: true,
             raw_html: crate::raw_html::RawHtmlPolicy::Passthrough,
+            fences: crate::fences::FenceRules::NONE,
         };
         render_str(md, &root.join("note.md"), options).unwrap().html
     }
@@ -10222,6 +10709,7 @@ mod proptests {
                 wikilink_index: None,
                 math_fences: true,
                 raw_html: crate::raw_html::RawHtmlPolicy::Passthrough,
+                fences: crate::fences::FenceRules::NONE,
             };
             let file = root.join("note.md");
             let before = render_str(base, &file, options()).unwrap();
@@ -10286,6 +10774,7 @@ mod proptests {
                     wikilink_index: None,
                     math_fences: true,
                     raw_html: crate::raw_html::RawHtmlPolicy::Passthrough,
+                    fences: crate::fences::FenceRules::NONE,
                 },
             )
             .unwrap()

@@ -1,7 +1,7 @@
 import { LitElement, css, html, nothing, type TemplateResult } from 'lit'
 import { customElement, state } from 'lit/decorators.js'
 import { subscribeSiteNav, resolveUrl, getCanonicalPath, getCalendarConfig } from './shared.js'
-import { isInputTarget, isPresentationPlaying } from './mbr-keys.js'
+import { arePageShortcutsEnabled, isInputTarget, isPresentationPlaying } from './mbr-keys.js'
 import type { MbrOverlay } from './overlay.js'
 import { DISCLOSURE_CSS, ICON_BUTTON_CSS } from './controls.ts'
 import { SIDEBAR_FOOTER_CSS, hasMeaningfulContent, renderSidebarFooter, slotHasMeaningfulContent } from './slot-content.ts'
@@ -217,14 +217,14 @@ export class MbrBrowseElement extends LitElement implements MbrOverlay {
       if (isPresentationPlaying()) return;
 
       // Open with '-' key (when not in input field)
-      if (e.key === '-' && !e.ctrlKey && !e.metaKey && !isInputTarget(e)) {
+      if (e.key === '-' && !e.ctrlKey && !e.metaKey && !isInputTarget(e) && arePageShortcutsEnabled()) {
         e.preventDefault();
         this.toggle();
         return;
       }
 
       // Open with F2 key
-      if (e.key === 'F2') {
+      if (e.key === 'F2' && arePageShortcutsEnabled()) {
         e.preventDefault();
         this.toggle();
         return;

@@ -5,9 +5,13 @@
 //! ServerConfig::theme_vars` / `extra_head_html`) can push its own look into
 //! mbr's chrome without writing a `.mbr/` file into the user's repository.
 //! The markup reaches pages through the `host_head()` Tera function, which
-//! `_head.html` calls last and which renders nothing when there is no host
-//! head (static builds, QuickLook, `mbr -o`). It is a function rather than a
-//! context variable because every frontmatter key becomes a context variable:
+//! renders nothing when there is no host head (static builds, QuickLook,
+//! `mbr -o`). `_head.html` calls it twice: `host_head(part="theme")` before
+//! the repository's `user.css` link, so `user.css` can override a host
+//! variable (with `!important`, as the later of two `!important` rules), and
+//! `host_head(part="extra")` last, so the host's own markup still comes after
+//! everything. A bare `host_head()` renders both, theme first, as one call.
+//! It is a function rather than a context variable because every frontmatter key becomes a context variable:
 //! a note could otherwise shadow it with markup of its own.
 //!
 //! **Trust.** `extra_head_html` is the host's own markup and is emitted
@@ -55,8 +59,36 @@ pub enum HostHeadError {
 pub struct HostHead {
     /// Everything emitted, in order.
     html: Arc<str>,
+    /// The theme's `<style>` element alone (empty without variables).
+    theme_html: Arc<str>,
+    /// The host's `extra_head_html` alone (empty without it).
+    extra_html: Arc<str>,
     /// The `<style>` element's text, for its CSP hash.
     style: Option<String>,
+}
+
+/// Which part of the [`HostHead`] a `host_head(part=…)` call renders.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HostHeadPart {
+    /// The theme `<style>` and then the extra HTML (`host_head()`).
+    All,
+    /// The theme `<style>` alone (`host_head(part="theme")`).
+    Theme,
+    /// The host's extra HTML alone (`host_head(part="extra")`).
+    Extra,
+}
+
+impl HostHeadPart {
+    /// The part named by `host_head(part=…)`'s argument; `None` for a name
+    /// that is none of `all`, `theme` and `extra`.
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "all" => Some(Self::All),
+            "theme" => Some(Self::Theme),
+            "extra" => Some(Self::Extra),
+            _ => None,
+        }
+    }
 }
 
 impl HostHead {
@@ -65,8 +97,11 @@ impl HostHead {
     /// Each `theme_vars` entry becomes `name: value !important` in one
     /// `:root` rule. `!important` is deliberate: Pico declares its colours on
     /// `:root:not([data-theme=dark])` and friends, which outrank a plain
-    /// `:root`, and a host theme is meant to win over Pico, `theme.css` and a
-    /// repository's `user.css`. For separate light and dark colours, use CSS
+    /// `:root`, and a host theme is meant to win over Pico and `theme.css`.
+    /// The default `_head.html` emits it before the repository's `user.css`,
+    /// so a `user.css` declaration marked `!important` (the later of two
+    /// equally important rules) overrides a host variable, and one without
+    /// it does not. For separate light and dark colours, use CSS
     /// `light-dark(light, dark)` in the value: it follows the scheme Pico
     /// sets (`color-scheme`), including the reader's OS preference.
     ///
@@ -93,13 +128,26 @@ impl HostHead {
             .join("\n");
         Ok(Some(Self {
             html: html.into(),
+            theme_html: style_element.unwrap_or_default().into(),
+            extra_html: extra.unwrap_or_default().into(),
             style,
         }))
     }
 
-    /// The markup, exactly as pages emit it.
+    /// The markup, exactly as a bare `host_head()` emits it: the theme's
+    /// `<style>`, a newline, then the extra HTML.
     pub fn html(&self) -> &str {
         &self.html
+    }
+
+    /// One part of the markup (`host_head(part=…)`); empty when the host has
+    /// none of it.
+    pub fn part(&self, part: HostHeadPart) -> &str {
+        match part {
+            HostHeadPart::All => &self.html,
+            HostHeadPart::Theme => &self.theme_html,
+            HostHeadPart::Extra => &self.extra_html,
+        }
     }
 
     /// The CSP source allowing the theme's `<style>` element
@@ -269,6 +317,36 @@ mod tests {
              --pico-primary: light-dark(#7c3aed, #a78bfa) !important; }</style>\n\
              <link rel=\"stylesheet\" href=\"/app/theme.css\">"
         );
+    }
+
+    #[test]
+    fn parts_split_the_theme_from_the_html() {
+        let head = HostHead::new(Some("<meta name=x>"), &vars(&[("--a", "red")]))
+            .unwrap()
+            .unwrap();
+        let theme = "<style id=\"mbr-host-theme\">:root { --a: red !important; }</style>";
+        assert_eq!(head.part(HostHeadPart::Theme), theme);
+        assert_eq!(head.part(HostHeadPart::Extra), "<meta name=x>");
+        assert_eq!(head.part(HostHeadPart::All), head.html());
+        assert_eq!(head.html(), format!("{theme}\n<meta name=x>"));
+
+        let theme_only = HostHead::new(None, &vars(&[("--a", "red")]))
+            .unwrap()
+            .unwrap();
+        assert_eq!(theme_only.part(HostHeadPart::Extra), "");
+        let extra_only = HostHead::new(Some("<meta name=x>"), &BTreeMap::new())
+            .unwrap()
+            .unwrap();
+        assert_eq!(extra_only.part(HostHeadPart::Theme), "");
+    }
+
+    #[test]
+    fn part_names() {
+        assert_eq!(HostHeadPart::from_name("all"), Some(HostHeadPart::All));
+        assert_eq!(HostHeadPart::from_name("theme"), Some(HostHeadPart::Theme));
+        assert_eq!(HostHeadPart::from_name("extra"), Some(HostHeadPart::Extra));
+        assert_eq!(HostHeadPart::from_name("Theme"), None);
+        assert_eq!(HostHeadPart::from_name(""), None);
     }
 
     #[test]

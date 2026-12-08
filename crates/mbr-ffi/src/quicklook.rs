@@ -630,7 +630,10 @@ impl QuickLookTarget {
         rendered: &markdown::MarkdownRenderResult,
         card: &HashMap<String, serde_json::Value>,
     ) -> Option<PreviewDocument> {
-        let requested = page_template::requested_template(&rendered.frontmatter)?;
+        let requested = page_template::requested_template_unless_disabled(
+            &rendered.frontmatter,
+            &self.config.page_templates_disabled_for,
+        )?;
         self.render_page_template(requested, rendered, card)
             .inspect_err(|e| {
                 tracing::warn!(
@@ -798,6 +801,7 @@ impl QuickLookTarget {
                 // highlighted code block: readable TeX, not an unstyled div.
                 math_fences: false,
                 raw_html: config.raw_html,
+                fences: config.fence_rules(),
             },
         )
         .map_err(|e| QuickLookError::MarkdownRenderError {

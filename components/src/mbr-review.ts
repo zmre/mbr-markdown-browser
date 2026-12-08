@@ -19,7 +19,7 @@
 import { LitElement, css, html, nothing, type TemplateResult } from 'lit'
 import { customElement, query, state } from 'lit/decorators.js'
 import { isReviewEnabled, subscribeSiteNav } from './shared.js'
-import { isInputTarget, isModalOpen, isPresentationPlaying } from './mbr-keys.js'
+import { arePageShortcutsEnabled, isInputTarget, isModalOpen, isPresentationPlaying } from './mbr-keys.js'
 import { getMbrAssetBase, scheduleIdleTask, waitForDom } from './dynamic-loader.js'
 // `RawRead` is aliased: `task-toggle.ts`'s `SourceRead` is the *transport*
 // result (`ok`/`lines`/`status`), while `review/types.ts`'s is what the form
@@ -284,6 +284,7 @@ export class MbrReviewElement extends LitElement implements MbrOverlay {
     }
 
     if (e.ctrlKey || e.metaKey || e.altKey) return
+    if (!arePageShortcutsEnabled()) return
     if (!isReviewEnabled() || this.isOpen || this._loading) return
     if (isInputTarget(e) || isModalOpen()) return
 

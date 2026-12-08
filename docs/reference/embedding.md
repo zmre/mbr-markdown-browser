@@ -59,14 +59,18 @@ let server = Server::init(server_config)?;
   [mbr's](../customization/themes/#mbr-specific-variables). They are written
   as one rule, `<style id="mbr-host-theme">:root { --pico-primary: … !important; }</style>`.
   `!important` makes them win over Pico (whose colours sit on selectors that
-  outrank a plain `:root`), `theme.css` and the repository's own `user.css`.
-  For separate light and dark colours, write CSS
+  outrank a plain `:root`) and `theme.css`. The rule comes *before* the
+  repository's own `user.css`, so a repository can still override a host
+  variable there, but only with `!important` (two `!important` declarations
+  of equal specificity: the later one wins). A plain `user.css` declaration
+  loses to the host. For separate light and dark colours, write CSS
   [`light-dark()`](https://developer.mozilla.org/en-US/docs/Web/CSS/color_value/light-dark):
   it follows the colour scheme Pico sets, including the reader's system
   preference.
 - **`extra_head_html`** (`Option<String>`) is any HTML you want in the head: a
-  stylesheet, a `<meta>`, a script. It is emitted exactly as given, after the
-  theme style, so it can override the variables too. Treat it as your own
+  stylesheet, a `<meta>`, a script. It is emitted exactly as given, as the
+  last thing in the head (after `user.css`), so it can override the variables
+  and the repository's styles too. Treat it as your own
   code: never put text from a repository or a user in it.
 
 Both default to nothing; `ServerConfig::from` leaves them empty.
@@ -86,13 +90,23 @@ declaration, its rule or the `<style>` element, and returns
 
 ### Where the markup appears
 
-The default `_head.html` calls the template function `host_head()` as its last
-line, after mbr's stylesheets, and every page template includes `_head.html`:
-notes, the home page and folder listings, tag pages, media viewers, the
-outside-link page and error pages.
+The default `_head.html` calls the template function `host_head()` twice, and
+every page template includes `_head.html`: notes, the home page and folder
+listings, tag pages, media viewers, the outside-link page and error pages.
+
+| Call | Renders | Where in the default `_head.html` |
+|------|---------|-----------------------------------|
+| `host_head(part="theme")` | the `<style id="mbr-host-theme">` rule | after `pico.min.css` and `theme.css`, before `user.css` |
+| `host_head(part="extra")` | `extra_head_html` | last |
+| `host_head()` (or `part="all"`) | both, theme first | — (for heads of your own) |
+
+The order of the head, top to bottom: Pico, `theme.css`, the host theme, the
+repository's `user.css`, mbr's scripts, then `extra_head_html`.
 
 - **A repository that overrides `_head.html`** in its `.mbr/` gets the theme
-  only if its copy keeps `{{ host_head() }}`.
+  only if its copy keeps the calls. An older copy with a single
+  `{{ host_head() }}` at the end still gets everything, with the host theme
+  after `user.css` (so `user.css` cannot override it).
 - **A note with its own [page template](../features/custom-page-templates/)**
   gets it when the template includes mbr's head
   (`{% include "/.mbr/_head.html" %}`). A template with a head of its own can
@@ -106,9 +120,93 @@ outside-link page and error pages.
 frontmatter field is also a template variable, so a variable could be replaced
 by a note's own `host_head:` field.
 
+### Keeping host settings across configuration reloads
+
 `LiveServer` (the desktop app's server, which rebuilds itself when
-`config.toml` changes) builds its `ServerConfig` from the configuration file
-alone, so it carries no host markup. An embedding app uses `Server` directly.
+`config.toml` changes) builds a new `ServerConfig` from the configuration on
+every reload. `LiveServer::init` carries no host settings. To keep yours, start
+it with `LiveServer::init_with` and a `ServerCustomizer`
+(`Arc<dyn Fn(ServerConfig) -> ServerConfig + Send + Sync>`). It runs on every
+`ServerConfig` the live server builds: at start, on each reload, and on each
+`rebuild()`.
+
+```rust
+use mbr_server::live::{ConfigReader, LiveServer, ServerCustomizer};
+
+let theme = Arc::new(RwLock::new(my_theme_vars()));
+let customize: ServerCustomizer = {
+    let theme = Arc::clone(&theme);
+    Arc::new(move |mut server_config| {
+        server_config.theme_vars = theme.read().clone();
+        server_config.extra_head_html = Some(MY_WIDGET_HEAD.into());
+        server_config.embedded = Some(my_storage.clone());
+        server_config
+    })
+};
+let live = LiveServer::init_with(config, gui_mode, read_config, customize)?;
+
+// Later, when the app's theme changes:
+*theme.write() = my_theme_vars();
+live.rebuild().await?;
+```
+
+`LiveServer::rebuild()` builds the server again from the configuration being
+served, running the customizer again, and then sends `reloaded` to every open
+page. It keeps the port, the live-reload sockets and the repository index, as a
+reload does. If the new server cannot be built (a theme value is refused), it
+returns the `ServerError`, the current server keeps serving and no page
+reloads.
+
+## Claimed fence languages
+
+An app that draws some fenced blocks itself (a chart from a query, say) lists
+their languages in `ServerConfig::claimed_languages` (or a repository lists
+them in `.mbr/config.toml`'s `claimed_languages`):
+
+```rust
+server_config.claimed_languages.push("ledgeline-report".into());
+```
+
+A fence in a claimed language renders as
+
+```html
+<pre data-mbr-claimed="ledgeline-report"><code class="language-ledgeline-report">…</code></pre>
+```
+
+and mbr leaves it alone: highlight.js neither highlights it nor loads a
+language for it, and it is never treated as mermaid or display math, whatever
+its language. Find the blocks with `pre[data-mbr-claimed]` from a script in
+`extra_head_html` and replace or decorate them. The match is on the fence's
+first word, exactly.
+
+A claimed fence can also be [collapsed](../markdown/code/#collapsed-code-blocks)
+(`ServerConfig::collapsed_fences`): then the same `<pre>` is inside the
+`<details class="mbr-fence-collapsed">`.
+
+`ServerConfig::collapsed_regions` does the same for the blocks between two
+marker comments ([Collapsed regions](../markdown/code/#collapsed-regions)),
+as `<details class="mbr-region-collapsed">`.
+
+## Page shortcuts
+
+mbr binds single keys on every page (`/`, `e`, `f`, `j`/`k`, `g g`, … see
+[Keyboard Shortcuts](keyboard-shortcuts/)). An app that owns the keyboard sets
+`ServerConfig::page_shortcuts = false`. Pages then publish
+`__MBR_CONFIG__.pageShortcuts: false` and mbr's page-level key handler does
+nothing. Keys inside mbr's own panels once open (search, the info panel, the
+task browser, the flashcard deck) and Reveal.js's keys while slides play keep
+working, as does `Esc`.
+
+The reading actions stay available for the keys the app keeps, as functions on
+`window.mbr`:
+
+| Function | Does |
+|----------|------|
+| `mbr.scrollLine(n)` | Scroll `n` lines (negative: up) |
+| `mbr.scrollHalfPage(n)` | Scroll `n` half pages |
+| `mbr.scrollPage(n)` | Scroll `n` pages |
+| `mbr.scrollToTop()` | Scroll to the top |
+| `mbr.scrollToBottom()` | Scroll to the bottom |
 
 ## Serving notes written by someone else
 

@@ -6,7 +6,7 @@ use std::{
 
 use crate::contact::humanize_date;
 use crate::errors::TemplateError;
-use crate::host_head::HostHead;
+use crate::host_head::{HostHead, HostHeadPart};
 use crate::markdown::SimpleMetadata;
 use crate::page_template::{PageTemplate, PageTemplateError};
 use crate::template_guard::{CostFailureMemo, DEFAULT_TEMPLATE_OUTPUT_MAX_BYTES, render_bounded};
@@ -22,6 +22,9 @@ pub struct Templates {
     /// What `host_head()` renders on every page ([`Self::with_host_head`]),
     /// kept so a [`Self::reload`] registers it again.
     host_head: Option<HostHead>,
+    /// What `page_shortcuts()` returns on every page
+    /// ([`Self::with_page_shortcuts`]), kept for [`Self::reload`].
+    page_shortcuts: bool,
     /// The most bytes one rendered page may have ([`Self::with_output_limit`]).
     output_limit: usize,
     /// Page-template renders stopped for their cost, refused at once until
@@ -169,12 +172,13 @@ impl Templates {
             root_path.join(".mbr")
         };
 
-        let tera = Self::load_tera(&template_path, None)?;
+        let tera = Self::load_tera(&template_path, None, true)?;
 
         Ok(Templates {
             tera: Arc::new(RwLock::new(tera)),
             template_path,
             host_head: None,
+            page_shortcuts: true,
             output_limit: DEFAULT_TEMPLATE_OUTPUT_MAX_BYTES,
             cost_failures: Arc::default(),
         })
@@ -206,6 +210,18 @@ impl Templates {
         self
     }
 
+    /// Makes `page_shortcuts()` return `enabled` on every page these
+    /// templates render: whether mbr's page-level single-key shortcuts are
+    /// on (`__MBR_CONFIG__.pageShortcuts`; an embedding app's
+    /// `ServerConfig::page_shortcuts`). `true` without this call. Survives
+    /// [`Self::reload`].
+    #[must_use]
+    pub fn with_page_shortcuts(mut self, enabled: bool) -> Self {
+        register_page_shortcuts(&mut self.tera.write(), enabled);
+        self.page_shortcuts = enabled;
+        self
+    }
+
     /// Load Tera templates from the given path, with fallback to compiled defaults.
     ///
     /// The compiled-in defaults and the user's `.html` files are added as one
@@ -219,6 +235,7 @@ impl Templates {
     fn load_tera(
         template_path: &Path,
         host_head: Option<&HostHead>,
+        page_shortcuts: bool,
     ) -> Result<Tera, TemplateError> {
         let user = collect_user_templates(template_path);
 
@@ -227,6 +244,7 @@ impl Templates {
         // function or filter it does not know yet.
         register_template_helpers(&mut tera);
         register_host_head(&mut tera, host_head);
+        register_page_shortcuts(&mut tera, page_shortcuts);
 
         let whole_set = DEFAULT_TEMPLATES
             .iter()
@@ -270,7 +288,11 @@ impl Templates {
     /// Reload all templates from disk. Call this when template files change.
     pub fn reload(&self) -> Result<(), TemplateError> {
         tracing::info!("Reloading templates from {:?}", self.template_path);
-        let new_tera = Self::load_tera(&self.template_path, self.host_head.as_ref())?;
+        let new_tera = Self::load_tera(
+            &self.template_path,
+            self.host_head.as_ref(),
+            self.page_shortcuts,
+        )?;
         *self.tera.write() = new_tera;
         tracing::debug!("Templates reloaded successfully");
         Ok(())
@@ -908,16 +930,46 @@ pub fn register_template_helpers(tera: &mut Tera) {
     tera.register_function("icon", crate::icons::icon_function);
     tera.register_function("url", url_function);
     register_host_head(tera, None);
+    register_page_shortcuts(tera, true);
 }
+
+/// Registers `page_shortcuts()`, returning `enabled` (see
+/// [`Templates::with_page_shortcuts`]). A function, like `host_head()`, so a
+/// note's frontmatter cannot shadow it.
+fn register_page_shortcuts(tera: &mut Tera, enabled: bool) {
+    tera.register_function(PAGE_SHORTCUTS_FUNCTION, move |_: Kwargs, _: &State| {
+        Value::from(enabled)
+    });
+}
+
+/// The Tera function `_head.html` calls for `__MBR_CONFIG__.pageShortcuts`.
+pub const PAGE_SHORTCUTS_FUNCTION: &str = "page_shortcuts";
 
 /// Registers `host_head()`, rendering `host_head`'s markup, or nothing for
 /// `None` — so every engine has the function and `_head.html` renders the
 /// same in a static build, QuickLook or `mbr -o`, which have no host.
+///
+/// An optional `part` argument picks one piece ([`HostHeadPart`]):
+/// `host_head(part="theme")` the theme `<style>`, `host_head(part="extra")`
+/// the host's HTML, `host_head()` / `part="all"` both.
 fn register_host_head(tera: &mut Tera, host_head: Option<&HostHead>) {
-    let markup: Arc<str> = host_head.map_or_else(|| Arc::from(""), |head| Arc::from(head.html()));
-    tera.register_function(HOST_HEAD_FUNCTION, move |_: Kwargs, _: &State| {
-        Value::safe_string(&markup)
-    });
+    let host_head: Option<Arc<HostHead>> = host_head.cloned().map(Arc::new);
+    tera.register_function(
+        HOST_HEAD_FUNCTION,
+        move |kwargs: Kwargs, _: &State| -> TeraResult<Value> {
+            let part = match kwargs.get::<&str>("part")? {
+                None => HostHeadPart::All,
+                Some(name) => HostHeadPart::from_name(name).ok_or_else(|| {
+                    tera::Error::message(format!(
+                        "host_head(): unknown part `{name}` (use \"theme\", \"extra\" or \"all\")"
+                    ))
+                })?,
+            };
+            Ok(Value::safe_string(
+                host_head.as_deref().map_or("", |head| head.part(part)),
+            ))
+        },
+    );
 }
 
 /// The Tera function `_head.html` calls for the host's markup.
@@ -2901,8 +2953,14 @@ mod tests {
             .find("<meta name=\"host\" content=\"invoicer\">")
             .expect("the extra html");
         assert!(style_at < meta_at && meta_at < head_end, "{page}");
-        // After mbr's own stylesheets, so it overrides them.
-        assert!(page.find("user.css").unwrap() < style_at);
+        // The theme comes after mbr's own stylesheets, so it overrides them,
+        // and before the repository's user.css, so an `!important` there
+        // overrides a host variable (MD5). The host's own HTML stays last.
+        let theme_css_at = page.find("theme.css").unwrap();
+        let user_css_at = page.find("id=\"mbr-user-css\"").unwrap();
+        assert!(theme_css_at < style_at && style_at < user_css_at, "{page}");
+        assert!(user_css_at < meta_at, "{page}");
+        assert!(page.find("mbr-bootstrap.js").unwrap() < meta_at, "{page}");
         // Every other page template includes `_head.html` as well; the
         // server tests render them (error page, listing).
         let outside = templates.render_outside_link(chrome()).unwrap();
@@ -2986,10 +3044,74 @@ mod tests {
     }
 
     #[test]
+    fn host_head_part_picks_the_theme_or_the_extra_html() {
+        let tmp = tempfile::tempdir().unwrap();
+        let templates = Templates::new(tmp.path(), None)
+            .unwrap()
+            .with_host_head(host_head(
+                &[("--pico-primary", "#7c3aed")],
+                Some("<meta name=x>"),
+            ));
+        let render = |source: &str| {
+            templates.render_page_template(
+                &page_template("inv/invoice.html", source, &[]),
+                "<p>body</p>",
+                SimpleMetadata::new(),
+                chrome(),
+            )
+        };
+        assert_eq!(
+            render("[{{ host_head(part=\"theme\") }}]").unwrap(),
+            format!("[{THEME_STYLE}]")
+        );
+        assert_eq!(
+            render("[{{ host_head(part=\"extra\") }}]").unwrap(),
+            "[<meta name=x>]"
+        );
+        assert_eq!(
+            render("[{{ host_head(part=\"all\") }}]").unwrap(),
+            format!("[{THEME_STYLE}\n<meta name=x>]")
+        );
+        assert!(render("[{{ host_head(part=\"nope\") }}]").is_err());
+    }
+
+    #[test]
+    fn page_shortcuts_are_on_unless_turned_off_and_survive_a_reload() {
+        let tmp = tempfile::tempdir().unwrap();
+        let render = |templates: &Templates| {
+            templates
+                .render_markdown("<p>x</p>", SimpleMetadata::new(), chrome())
+                .unwrap()
+        };
+        let on = render(&Templates::new(tmp.path(), None).unwrap());
+        assert!(on.contains("\"pageShortcuts\": true"), "{on}");
+
+        let templates = Templates::new(tmp.path(), None)
+            .unwrap()
+            .with_page_shortcuts(false);
+        assert!(render(&templates).contains("\"pageShortcuts\": false"));
+        templates.reload().unwrap();
+        assert!(render(&templates).contains("\"pageShortcuts\": false"));
+
+        // A note cannot turn them back on through its frontmatter.
+        let frontmatter: SimpleMetadata = [("page_shortcuts".to_string(), json!(true))]
+            .into_iter()
+            .collect();
+        let page = templates
+            .render_markdown("<p>x</p>", frontmatter, chrome())
+            .unwrap();
+        assert!(page.contains("\"pageShortcuts\": false"), "{page}");
+    }
+
+    #[test]
     fn host_head_renders_nothing_in_a_bare_engine() {
         let mut tera = Tera::default();
         register_template_helpers(&mut tera);
-        tera.add_raw_template("t", "[{{ host_head() }}]").unwrap();
+        tera.add_raw_template(
+            "t",
+            "[{{ host_head() }}{{ host_head(part=\"theme\") }}{{ host_head(part=\"extra\") }}]",
+        )
+        .unwrap();
         assert_eq!(tera.render("t", &Context::new()).unwrap(), "[]");
     }
 

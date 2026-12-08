@@ -47,6 +47,11 @@ declare global {
        * {@link getCalendarConfig} has validated it.
        */
       calendar?: unknown;
+      /**
+       * `false` when an embedding app owns the keyboard
+       * (`ServerConfig::page_shortcuts`); see `arePageShortcutsEnabled`.
+       */
+      pageShortcuts?: boolean;
       repoId?: string;
     };
   }
