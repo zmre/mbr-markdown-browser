@@ -91,7 +91,11 @@ describe('in the editor', () => {
   });
 
   it('prints an edit to marked text, whatever their order was', async () => {
-    expect(await edited('x [**y**](https://a.b/) z\n', 'y', 'Y')).toBe('x **[yY](https://a.b/)** z\n');
+    expect(await edited('x [**yw**](https://a.b/) z\n', 'y', 'Y')).toBe('x **[yYw](https://a.b/)** z\n');
+  });
+
+  it('types after a link, not into it, at the link\'s end (Milkdown 7.24: `link` is not inclusive)', async () => {
+    expect(await edited('[l](https://a.b/)\n', 'l', 'x')).toBe('[l](https://a.b/)x\n');
   });
 
   it('applies to headings', async () => {

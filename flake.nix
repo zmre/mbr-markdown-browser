@@ -536,6 +536,32 @@
       # same either way.
       mobileFeature = "mbr-ffi/mobile";
 
+      # askama_derive 0.16 (via uniffi_bindgen 0.32+) emits
+      # `include_bytes!(<askama.toml relative to the caller's file>)`, diffing
+      # the *canonicalized* config path against the caller's un-canonicalized
+      # directory. crane vendors each crate as a symlink to its own store path,
+      # so the two disagree and the relative path lands outside the store
+      # ("couldn't read …/askama.toml"). Keeping the config path as cargo gave
+      # it puts both in the same base. --replace-fail: a new askama that changes
+      # this line fails here. One vendor dir for every crane build (passed as
+      # `cargoVendorDir`; the override function itself cannot go in the build
+      # args, which crane forwards into the derivation's environment).
+      cargoVendorDir = craneLib.vendorCargoDeps {
+        cargoLock = ./Cargo.lock;
+        overrideVendorCargoPackage =
+          p: drv:
+          if p.name == "askama_derive" then
+            drv.overrideAttrs (old: {
+              postPatch = (old.postPatch or "") + ''
+                substituteInPlace src/config.rs --replace-fail \
+                  'Ok((content, filename.canonicalize().ok()))' \
+                  'Ok((content, Some(filename)))'
+              '';
+            })
+          else
+            drv;
+      };
+
       # Common arguments shared between builds
       commonArgs =
         commonEnvVars
@@ -546,6 +572,7 @@
           inherit version;
           nativeBuildInputs = commonNativeBuildInputs;
           buildInputs = commonBuildInputs;
+          inherit cargoVendorDir;
         };
 
       # Arguments shared by the two full-feature deps-only builds below. Both
@@ -701,7 +728,7 @@
             inherit version;
             src = ./components;
             #npmDepsHash = pkgs.lib.fakeHash;
-            npmDepsHash = "sha256-E7Sud4fsO8CkOkaO2xzdzVOXeEwWNwvLNazkoUQpGws=";
+            npmDepsHash = "sha256-I8qKH5MFYjEfnJ8PMok/XDLK3P5ZKgN4i8sUP72XB2I=";
             buildPhase = ''
               npm run build
             '';
