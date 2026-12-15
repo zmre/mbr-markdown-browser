@@ -1265,9 +1265,10 @@ pub fn no_symlink_mounts_from_env() -> bool {
     std::env::var_os(NO_SYMLINK_MOUNTS_ENV).is_some_and(|value| env_flag_is_set(&value))
 }
 
-/// The truthiness rule of [`no_symlink_mounts_from_env`], separated so it is
+/// The truthiness rule of [`no_symlink_mounts_from_env`] (and of the other
+/// operator kill switches, e.g. `MBR_NO_UPDATE_CHECK`), separated so it is
 /// testable without touching the process environment.
-fn env_flag_is_set(value: &std::ffi::OsStr) -> bool {
+pub fn env_flag_is_set(value: &std::ffi::OsStr) -> bool {
     let value = value.to_string_lossy();
     !matches!(
         value.trim().to_ascii_lowercase().as_str(),
@@ -1368,6 +1369,23 @@ pub fn find_root_dir(start_path: &Path) -> PathBuf {
     dir.to_path_buf()
 }
 
+/// The `[updates]` table: the update check's answers, which live only in the
+/// user's global configuration file (see [`crate::global_config`]).
+pub const UPDATES_TABLE: &str = "updates";
+
+/// Warns (once per process) that a repository's `.mbr/config.toml` has an
+/// `[updates]` table, which only the user's global file may hold: a
+/// repository must not be able to turn the update check on or off.
+fn warn_once_if_repo_sets_updates(repo_file: &Figment) {
+    static WARNED: AtomicBool = AtomicBool::new(false);
+    if repo_file.find_value(UPDATES_TABLE).is_ok() && !WARNED.swap(true, Ordering::Relaxed) {
+        tracing::warn!(
+            "Ignoring [{UPDATES_TABLE}] in the repository's .mbr/config.toml: update-check \
+             settings are read only from your own global config file"
+        );
+    }
+}
+
 impl Config {
     /// Loads configuration for the repository containing `search_config_from`.
     ///
@@ -1375,17 +1393,37 @@ impl Config {
     /// provider precedence):
     ///
     /// 1. Compiled-in defaults ([`Config::default`])
-    /// 2. `.mbr/config.toml` in the discovered root
-    /// 3. `MBR_*` environment variables
+    /// 2. The user's global `config.toml`
+    ///    ([`crate::global_config::global_config_path`]; absent = empty)
+    /// 3. `.mbr/config.toml` in the discovered root
+    /// 4. `MBR_*` environment variables
     ///
     /// Environment variables deliberately win over the config file: the file
     /// ships inside the markdown repository, so an operator serving a repo they
-    /// did not author must be able to override it from the outside.
+    /// did not author must be able to override it from the outside. The
+    /// global file is the operator's own, so it is trusted like the
+    /// environment (an absolute `static_folder`), but it sits below the
+    /// repository's file: a repository's own settings are more specific.
     pub fn read(search_config_from: &Path) -> Result<Self, crate::MbrError> {
         Self::read_with_root(
             find_root_dir(search_config_from),
             search_config_from,
             Config::default(),
+            crate::global_config::global_config_path(),
+        )
+    }
+
+    /// [`Config::read`] without the user's global configuration file: the
+    /// repository's `.mbr/config.toml` over the defaults, then `MBR_*`.
+    ///
+    /// For readers that must not depend on the user's own file — QuickLook,
+    /// a sandboxed extension that previews files from anywhere.
+    pub fn read_without_global(search_config_from: &Path) -> Result<Self, crate::MbrError> {
+        Self::read_with_root(
+            find_root_dir(search_config_from),
+            search_config_from,
+            Config::default(),
+            None,
         )
     }
 
@@ -1408,6 +1446,7 @@ impl Config {
             find_root_dir(search_config_from),
             search_config_from,
             Config::gui_defaults(),
+            crate::global_config::global_config_path(),
         )
     }
 
@@ -1427,20 +1466,28 @@ impl Config {
     /// For an embedder whose access grant *is* the repository — the iOS app,
     /// where a picked folder is the whole sandbox grant and its ancestors are
     /// outside it. Everything else (environment overrides, validation) is
-    /// exactly [`Config::read`]'s.
+    /// exactly [`Config::read`]'s, except the user's global configuration
+    /// file, which is outside such a grant and never read here.
     pub fn read_at_root(root_dir: &Path) -> Result<Self, crate::MbrError> {
-        Self::read_with_root(root_dir.to_path_buf(), root_dir, Config::default())
+        Self::read_with_root(root_dir.to_path_buf(), root_dir, Config::default(), None)
     }
 
     fn read_with_root(
         root_dir: PathBuf,
         search_config_from: &Path,
         default_config: Config,
+        global_config: Option<PathBuf>,
     ) -> Result<Self, crate::MbrError> {
+        let repo_file = Figment::from(Toml::file(root_dir.join(".mbr/config.toml")));
+        warn_once_if_repo_sets_updates(&repo_file);
         // The layers someone wrote down, apart from the defaults below them,
         // so a default can be told from an explicit value (`edit_enabled`).
-        let explicit = Figment::new()
-            .merge(Toml::file(root_dir.join(".mbr/config.toml")))
+        // The global file first: the repository's file and the environment
+        // win over it.
+        let explicit = global_config
+            .as_deref()
+            .map_or_else(Figment::new, |global| Figment::from(Toml::file(global)))
+            .merge(repo_file)
             // `__` nests: `MBR_SLIDES__TRANSITION` is `[slides] transition`.
             .merge(Env::prefixed("MBR_").split("__"));
         let edit_enabled_is_explicit = explicit.find_value("edit_enabled").is_ok();
@@ -1484,7 +1531,7 @@ impl Config {
         // `Config::default()`'s (the process's working directory), which made
         // the log name the wrong repository.
         tracing::debug!("Loaded config: {:?}", &config);
-        config.reject_repo_supplied_absolute_static_folder(&figment)?;
+        config.reject_repo_supplied_absolute_static_folder(&figment, global_config.as_deref())?;
         config.validate()?;
         config.log_external_static_folder();
         Ok(config)
@@ -1501,9 +1548,14 @@ impl Config {
     /// for a key, and only the [`Toml`] provider reports a
     /// [`Source::File`](figment::Source::File). The env provider reports no
     /// source at all, so "has a file source" is exactly "came from the repo".
+    ///
+    /// The user's global configuration file (`global_config`) is a file too,
+    /// but the operator's own, so a value from it is accepted like one from
+    /// the environment.
     fn reject_repo_supplied_absolute_static_folder(
         &self,
         figment: &Figment,
+        global_config: Option<&Path>,
     ) -> Result<(), ConfigError> {
         if !is_rooted(Path::new(&self.static_folder)) {
             return Ok(());
@@ -1512,7 +1564,8 @@ impl Config {
         let from_file = figment
             .find_metadata("static_folder")
             .and_then(|metadata| metadata.source.as_ref())
-            .and_then(figment::Source::file_path);
+            .and_then(figment::Source::file_path)
+            .filter(|source| Some(*source) != global_config);
 
         match from_file {
             Some(source) => Err(invalid_static_folder(
@@ -4381,5 +4434,150 @@ mod tests {
         // says only "Failed to parse configuration".
         assert!(message.contains("config.toml"), "{message}");
         assert!(message.len() > error.to_string().len(), "{message}");
+    }
+
+    /// A global config file in its own folder, for `read_with_root`.
+    fn global_file(contents: &str) -> (tempfile::TempDir, PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("config.toml");
+        std::fs::write(&file, contents).unwrap();
+        (dir, file)
+    }
+
+    fn read_with_global(
+        repo: &Path,
+        defaults: Config,
+        global: Option<&Path>,
+    ) -> Result<Config, crate::MbrError> {
+        Config::read_with_root(
+            repo.to_path_buf(),
+            repo,
+            defaults,
+            global.map(Path::to_path_buf),
+        )
+    }
+
+    #[test]
+    fn test_global_config_layer_sits_between_defaults_and_repo() {
+        let _guard = env_lock();
+        let (_dir, global) =
+            global_file("theme = \"amber\"\ntitle_prefix = \"G: \"\nsidebar_max_items = 7\n");
+        let repo = repo_with_mbr_dir(Some("theme = \"blue\"\n"));
+
+        let config = read_with_global(repo.path(), Config::default(), Some(&global)).unwrap();
+        assert_eq!(
+            config.theme, "blue",
+            "the repository's file beats the global one"
+        );
+        assert_eq!(
+            config.title_prefix, "G: ",
+            "the global file beats the defaults"
+        );
+        assert_eq!(config.sidebar_max_items, 7);
+
+        let _env = EnvVars::set(&[("MBR_TITLE_PREFIX", "E:")]);
+        let config = read_with_global(repo.path(), Config::default(), Some(&global)).unwrap();
+        assert_eq!(
+            config.title_prefix, "E:",
+            "the environment beats the global file"
+        );
+    }
+
+    #[test]
+    fn test_missing_global_config_is_an_empty_layer() {
+        let _guard = env_lock();
+        let dir = tempfile::tempdir().unwrap();
+        let repo = repo_with_mbr_dir(None);
+        let config = read_with_global(
+            repo.path(),
+            Config::default(),
+            Some(&dir.path().join("nope/config.toml")),
+        )
+        .unwrap();
+        assert_eq!(config.theme, Config::default().theme);
+    }
+
+    #[test]
+    fn test_broken_global_config_fails_and_names_the_file() {
+        let _guard = env_lock();
+        let (_dir, global) = global_file("theme = [unclosed\n");
+        let repo = repo_with_mbr_dir(None);
+        let error = read_with_global(repo.path(), Config::default(), Some(&global))
+            .expect_err("a broken global file must not load silently");
+        assert!(config_error_message(&error).contains("config.toml"));
+    }
+
+    /// The global file is the operator's: an absolute `static_folder` there is
+    /// honored, as from `MBR_STATIC_FOLDER`, while the same value in the
+    /// repository's file is still refused.
+    #[test]
+    fn test_global_config_may_name_an_absolute_static_folder() {
+        let _guard = env_lock();
+        let assets = tempfile::tempdir().unwrap();
+        let assets_str = assets.path().to_string_lossy().into_owned();
+        let toml = format!("static_folder = {}\n", toml_string(&assets_str));
+        let (_dir, global) = global_file(&toml);
+        let repo = repo_with_mbr_dir(None);
+
+        let config = read_with_global(repo.path(), Config::default(), Some(&global))
+            .expect("an absolute static_folder from the global file must be accepted");
+        assert_eq!(config.static_folder, assets_str);
+
+        let repo = repo_with_mbr_dir(Some(&toml));
+        assert!(
+            read_with_global(repo.path(), Config::default(), Some(&global)).is_err(),
+            "the repository's own absolute static_folder is still refused"
+        );
+    }
+
+    /// A TOML basic string for `value` (Windows paths carry backslashes).
+    fn toml_string(value: &str) -> String {
+        format!("\"{}\"", value.replace('\\', "\\\\"))
+    }
+
+    /// An `edit_enabled = false` in the global file is explicit: the GUI's
+    /// editing default does not override it.
+    #[test]
+    fn test_global_config_edit_enabled_counts_as_explicit() {
+        let _guard = env_lock();
+        let (_dir, global) = global_file("edit_enabled = false\n");
+        let repo = repo_with_mbr_dir(None);
+        let config = read_with_global(repo.path(), Config::gui_defaults(), Some(&global)).unwrap();
+        assert!(!config.edit_enabled);
+
+        // `true` with a non-loopback host and no token: explicit, so an error
+        // rather than the silently dropped default.
+        let (_dir, global) = global_file("edit_enabled = true\nhost = \"0.0.0.0\"\n");
+        assert!(read_with_global(repo.path(), Config::gui_defaults(), Some(&global)).is_err());
+    }
+
+    /// `[updates]` is not a `Config` setting: it never fails a read, from the
+    /// global file or (ignored, with a warning) from a repository's.
+    #[test]
+    fn test_updates_table_is_not_a_config_setting() {
+        let _guard = env_lock();
+        let (_dir, global) = global_file("[updates]\ncheck_on_startup = true\n");
+        let repo = repo_with_mbr_dir(Some("[updates]\ncheck_on_startup = false\n"));
+        let config = read_with_global(repo.path(), Config::default(), Some(&global)).unwrap();
+        assert_eq!(config.theme, Config::default().theme);
+    }
+
+    #[test]
+    fn test_read_at_root_ignores_the_global_config() {
+        let _guard = env_lock();
+        let (_dir, global) = global_file("theme = \"amber\"\n");
+        let global_str = global.to_string_lossy().into_owned();
+        let _env = EnvVars::set(&[(crate::global_config::GLOBAL_CONFIG_ENV, &global_str)]);
+        let repo = repo_with_mbr_dir(None);
+
+        assert_eq!(Config::read(repo.path()).unwrap().theme, "amber");
+        assert_eq!(
+            Config::read_at_root(repo.path()).unwrap().theme,
+            Config::default().theme
+        );
+        assert_eq!(
+            Config::read_without_global(repo.path()).unwrap().theme,
+            Config::default().theme
+        );
     }
 }

@@ -63,6 +63,11 @@ flowchart TD
 | `_*.html` | Partial templates | [Templates](templates/) |
 | `components/*.js` | Custom web components | [Components](components/) |
 
+Settings you want in **every** repository (a theme, `[pdf] paper`) go in your
+own [global config file](../reference/configuration/#global-config-file),
+`~/.config/mbr/config.toml` (`%APPDATA%\mbr\config.toml` on Windows); a
+repository's `.mbr/config.toml` overrides it.
+
 ## Quick Customization Examples
 
 ### Change Primary Color

@@ -63,8 +63,11 @@ pub(crate) fn windows_data_dir(
 }
 
 /// The folder beside the executable whose presence makes a copy portable.
+/// Shared with the global config file's location
+/// (`mbr_core::global_config`): a portable copy keeps its `config.toml` there
+/// too.
 #[cfg(any(windows, test))]
-const PORTABLE_FOLDER: &str = "data";
+const PORTABLE_FOLDER: &str = mbr_core::global_config::PORTABLE_DATA_FOLDER;
 
 /// The folder a webview's storage uses on Windows: `requested` as given (a
 /// host's choice), else `portable` (a usable [`portable_data_dir`]), else

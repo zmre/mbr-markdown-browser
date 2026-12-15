@@ -283,6 +283,13 @@ enum UserEvent {
     PageLoading,
     /// The page's in-browser editor opened or closed (`mbr:editor-state:*`).
     EditorState(EditorState),
+    /// The visible page finished loading (its URL): the first one starts the
+    /// update check's startup flow.
+    #[cfg(feature = "update-check")]
+    PageLoaded(String),
+    /// News from the update check's background flow.
+    #[cfg(feature = "update-check")]
+    Update(crate::update_check::gui::UpdateEvent),
 }
 
 /// Context needed to launch and manage the browser window
@@ -403,6 +410,13 @@ struct MenuHandles {
     find_items: FindMenuItems,
     copy_page_items: CopyPageMenuItems,
     window_menu: Submenu,
+    /// The update check's setup and its menu items (`None` where this copy
+    /// never checks).
+    #[cfg(feature = "update-check")]
+    update: (
+        crate::update_check::UpdateEnv,
+        Option<crate::update_check::gui::UpdateMenu>,
+    ),
 }
 
 /// Build the application menu bar with standard menus
@@ -410,6 +424,14 @@ struct MenuHandles {
 /// On Windows/Linux, puts About in Help menu and Quit in File menu
 fn build_menu_bar() -> MenuHandles {
     let menu_bar = Menu::new();
+
+    // Check for Updates… and its startup toggle: the app menu on macOS, the
+    // Help menu elsewhere; absent where this copy never checks (Nix, the env
+    // switch). Building them reads no file.
+    #[cfg(feature = "update-check")]
+    let update_env = crate::update_check::UpdateEnv::detect();
+    #[cfg(feature = "update-check")]
+    let update_menu = crate::update_check::gui::UpdateMenu::new(&update_env);
 
     // macOS: First menu is the app menu (named after the app)
     // Contains About, Services, Hide, Hide Others, Show All, Quit
@@ -430,6 +452,17 @@ fn build_menu_bar() -> MenuHandles {
                 &PredefinedMenuItem::quit(None),
             ]),
         );
+        #[cfg(feature = "update-check")]
+        if let Some(update_menu) = &update_menu {
+            let [check_now, at_startup] = update_menu.items();
+            log_menu_result(
+                "update menu items",
+                app_menu.insert_items(
+                    &[check_now, at_startup, &PredefinedMenuItem::separator()],
+                    2,
+                ),
+            );
+        }
         app_menu
     };
 
@@ -653,6 +686,14 @@ fn build_menu_bar() -> MenuHandles {
             "help menu items",
             help_menu.append_items(&[&PredefinedMenuItem::about(None, Some(about_metadata()))]),
         );
+        #[cfg(feature = "update-check")]
+        if let Some(update_menu) = &update_menu {
+            let [check_now, at_startup] = update_menu.items();
+            log_menu_result(
+                "update menu items",
+                help_menu.prepend_items(&[check_now, at_startup, &PredefinedMenuItem::separator()]),
+            );
+        }
         help_menu
     };
 
@@ -708,6 +749,8 @@ fn build_menu_bar() -> MenuHandles {
         find_items,
         copy_page_items,
         window_menu,
+        #[cfg(feature = "update-check")]
+        update: (update_env, update_menu),
     }
 }
 
@@ -1283,6 +1326,8 @@ pub fn launch_browser(launch: InitialLaunch) -> Result<(), BrowserError> {
         find_items,
         copy_page_items,
         window_menu: _window_menu,
+        #[cfg(feature = "update-check")]
+            update: (update_env, update_menu),
     } = build_menu_bar();
 
     // Initialize menu for macOS (global app menu)
@@ -1478,9 +1523,17 @@ pub fn launch_browser(launch: InitialLaunch) -> Result<(), BrowserError> {
         })
         // Save as PDF… is re-enabled on every new page (no editor is open on
         // one yet) and disabled by `mbr:editor-state:open`.
-        .with_on_page_load_handler(move |event, _url| {
-            if matches!(event, wry::PageLoadEvent::Started) {
+        .with_on_page_load_handler(move |event, url| match event {
+            wry::PageLoadEvent::Started => {
                 let _ = load_proxy.send_event(UserEvent::PageLoading);
+            }
+            #[cfg(feature = "update-check")]
+            wry::PageLoadEvent::Finished => {
+                let _ = load_proxy.send_event(UserEvent::PageLoaded(url));
+            }
+            #[cfg(not(feature = "update-check"))]
+            wry::PageLoadEvent::Finished => {
+                let _ = url;
             }
         })
         .with_document_title_changed_handler(move |title| {
@@ -1555,17 +1608,41 @@ pub fn launch_browser(launch: InitialLaunch) -> Result<(), BrowserError> {
         let _ = export_proxy.lock().send_event(UserEvent::Export(event));
     });
 
+    // The update check: dialogs and requests on threads of their own, news
+    // back through the event loop.
+    #[cfg(feature = "update-check")]
+    let mut update_ui = {
+        let update_proxy = parking_lot::Mutex::new(event_loop.create_proxy());
+        let sink: crate::update_check::gui::UpdateSink = Arc::new(move |event| {
+            let _ = update_proxy.lock().send_event(UserEvent::Update(event));
+        });
+        crate::update_check::gui::UpdateUi::new(
+            update_env,
+            update_menu,
+            sink,
+            tokio_runtime.clone(),
+        )
+    };
+
     event_loop.run(move |event, target, control_flow| {
         *control_flow = ControlFlow::Wait;
 
         match event {
             Event::UserEvent(UserEvent::MenuEvent(menu_event)) => {
+                #[cfg(feature = "update-check")]
+                if update_ui.menu_event(&menu_event.id) {
+                    return;
+                }
                 // `PredefinedMenuItem` events (quit, close, clipboard, about)
                 // are activated by the platform and never arrive here.
                 if let Some(shortcut) = shortcut_for_menu_id(&menu_event.id, &shortcut_ids) {
                     perform_shortcut(shortcut, &webview, &event_proxy, control_flow);
                 }
             }
+            #[cfg(feature = "update-check")]
+            Event::UserEvent(UserEvent::PageLoaded(url)) => update_ui.page_loaded(&url),
+            #[cfg(feature = "update-check")]
+            Event::UserEvent(UserEvent::Update(update_event)) => update_ui.handle(update_event),
             Event::UserEvent(UserEvent::PathSelected(new_path)) => {
                 tracing::info!("Opening: {}", new_path.display());
 

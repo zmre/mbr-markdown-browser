@@ -11,12 +11,14 @@ mbr uses a layered configuration system:
 ```mermaid
 flowchart BT
     DEFAULTS["Compiled-in Defaults"]
+    GLOBAL["Your global config.toml"]
     CONFIG[".mbr/config.toml"]
     ENV["Environment Variables<br/>(MBR_*)"]
     CLI["Command-line Flags"]
     FINAL["Final Configuration"]
 
-    DEFAULTS --> CONFIG
+    DEFAULTS --> GLOBAL
+    GLOBAL --> CONFIG
     CONFIG --> ENV
     ENV --> CLI
     CLI --> FINAL
@@ -24,10 +26,12 @@ flowchart BT
     style FINAL fill:#90EE90
 ```
 
-Later layers override earlier ones. In particular, `MBR_*` environment
-variables override `.mbr/config.toml`: the config file ships inside the
-markdown repository, so anyone serving a repository they did not author can
-override its settings from the outside.
+Later layers override earlier ones. Your [global config file](#global-config-file)
+holds your own defaults for every repository; a repository's
+`.mbr/config.toml` overrides it. `MBR_*` environment variables override both
+files: the repository's file ships inside the markdown repository, so anyone
+serving a repository they did not author can override its settings from the
+outside.
 
 An environment variable is the option's name in upper case with the `MBR_`
 prefix (`edit_enabled` → `MBR_EDIT_ENABLED`). A double underscore reaches into
@@ -66,6 +70,78 @@ does not move a running server). Environment variables are read from the
 process, so a changed `MBR_*` variable needs a relaunch too. A build without
 the `watcher` feature (every shipped build has it) does not notice a save;
 there it takes Cmd+R or a relaunch.
+
+## Global Config File
+
+Settings you want in every repository go in your own `config.toml`, outside
+any repository:
+
+| Platform | File |
+|----------|------|
+| macOS, Linux | `$XDG_CONFIG_HOME/mbr/config.toml`, else `~/.config/mbr/config.toml` |
+| Windows | `%APPDATA%\mbr\config.toml` |
+| Windows, portable copy (a `data` folder beside `mbr.exe`) | `data\config.toml` beside `mbr.exe` |
+
+It takes every option a repository's `.mbr/config.toml` does, and sits below
+it: the repository's file, `MBR_*` variables and flags all win over it. A
+missing file is simply no layer; a file that does not parse stops mbr from
+starting, naming the file, as a broken `.mbr/config.toml` does.
+
+```toml
+# ~/.config/mbr/config.toml
+theme = "amber"
+sidebar_style = "single"
+
+[pdf]
+paper = "a4"
+```
+
+macOS uses `~/.config` rather than `~/Library/Application Support` because mbr
+is a command-line tool too, and dotfile managers (home-manager, chezmoi)
+expect it there.
+
+**It is yours, not the repository's.** Like an environment variable, the
+global file is set by whoever runs mbr, so the few settings mbr refuses from
+a repository's file are accepted from it — an [absolute
+`static_folder`](#absolute-paths--environment-only), for example.
+
+**Choosing or turning off the file:**
+
+| | |
+|---|---|
+| `MBR_GLOBAL_CONFIG=/path/to/file.toml` | Read that file instead (a relative path is taken from the working directory) |
+| `MBR_GLOBAL_CONFIG=off` (or empty) | No global layer |
+| `--no-global-config` | No global layer, whatever `MBR_GLOBAL_CONFIG` says; applies to every folder the GUI opens |
+
+**Who reads it:** the GUI, `mbr -s`, `mbr -b`, `mbr -o`, `mbr --pdf` and
+`--check-links-only`. A running server or window re-reads it along with
+everything else on Cmd/Ctrl+R (saving it is not watched; a repository's
+`.mbr/config.toml` is). The macOS QuickLook preview and the iOS app never read
+it (it is outside what they may open), nor does an application that embeds
+mbr as a library and builds its own configuration.
+
+### `[updates]`
+
+The global file also keeps your answers to the [update check](../features/updates.md).
+mbr writes this table itself (keeping your comments and other settings as
+they are); you can edit it too:
+
+```toml
+[updates]
+check_on_startup = true     # absent: not asked yet
+skipped_version = "0.9.2"   # optional: no reminder for this version or older
+```
+
+| Key | Type | Description |
+|-----|------|-------------|
+| `check_on_startup` | bool | `true`: check for a newer release in the background at each launch (the GUI and `mbr -s`). `false`: never on its own. Absent: the GUI asks once. |
+| `skipped_version` | string | A version you chose to skip: no reminder for it or anything older. **Check for Updates…** still shows it. |
+
+`[updates]` is read **only** from the global file. In a repository's
+`.mbr/config.toml` it is ignored (with a warning), and there are no
+`MBR_UPDATES__*` variables: a repository cannot turn the check on or off. To
+turn the check off for every user of a machine or an image, set
+`MBR_NO_UPDATE_CHECK=1`.
 
 ## Configuration File
 
@@ -1612,10 +1688,22 @@ MBR_UPLOAD_MAX_BYTES=26214400  # 25 MiB cap for editor asset uploads
 
 # Templates (environment only: never read from .mbr/config.toml)
 MBR_TEMPLATE_OUTPUT_MAX_BYTES=8388608  # 8 MiB cap on one rendered page
+
+# Your global config file (environment only)
+MBR_GLOBAL_CONFIG=~/dotfiles/mbr.toml  # or `off` for none
+# The update check (environment only)
+MBR_NO_UPDATE_CHECK=1  # never check, ask, or show the menu items
 ```
 
-Environment variables override config file settings, which in turn override the
+Environment variables override both config files, which in turn override the
 compiled-in defaults. Command-line flags override everything.
+
+Two variables are not options and have no config-file key:
+
+| Variable | Description |
+|----------|-------------|
+| `MBR_GLOBAL_CONFIG` | The [global config file](#global-config-file) to read, or `off` (or empty) for none. `--no-global-config` beats it. |
+| `MBR_NO_UPDATE_CHECK` | Any value other than `0`, `false`, `no`, `off` or empty turns the [update check](../features/updates.md) off: no question, no background check, no menu items. An unrecognized value counts as on (it fails closed, like `MBR_NO_SYMLINK_MOUNTS`). For packagers and managed machines. |
 
 
 ## Root Directory Detection
@@ -1759,7 +1847,8 @@ is not served.
 ### Absolute paths: environment only
 
 An **absolute** `static_folder` is accepted only from the `MBR_STATIC_FOLDER`
-environment variable, never from a config file:
+environment variable (or your own [global config file](#global-config-file)),
+never from a repository's config file:
 
 ```bash
 MBR_STATIC_FOLDER=/srv/shared-assets mbr -s ~/notes   # allowed
@@ -1770,8 +1859,9 @@ MBR_STATIC_FOLDER=/srv/shared-assets mbr -s ~/notes   # allowed
 static_folder = "/srv/shared-assets"
 ```
 
-The distinction is provenance, not the value: the environment variable is set by
-whoever runs the server, while the config file ships inside the repository. An
+The distinction is provenance, not the value: the environment variable (like the
+global config file) is set by whoever runs the server, while the repository's
+config file ships inside the repository. An
 absolute path from the environment is a deliberate operator choice and is used as
 given, with no ascent-boundary check.
 

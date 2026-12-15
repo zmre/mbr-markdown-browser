@@ -24,7 +24,9 @@ const BROKEN_LINK_PAGE: &str = "# Home\n\n[Broken](/missing/)\n";
 /// Builds a `Command` for the binary under test with the ambient environment
 /// neutralized. `MBR_*` variables are the config layer directly below CLI flags
 /// and `RUST_LOG` outranks `-q`, so a developer's shell (or CI) could otherwise
-/// change what these tests observe.
+/// change what these tests observe. The developer's own global config file
+/// (`~/.config/mbr/config.toml`) is turned off the same way, and the update
+/// check with it.
 fn mbr_command() -> Command {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_mbr"));
     cmd.env_remove("RUST_LOG");
@@ -33,6 +35,8 @@ fn mbr_command() -> Command {
             cmd.env_remove(key);
         }
     }
+    cmd.env("MBR_GLOBAL_CONFIG", "off");
+    cmd.env("MBR_NO_UPDATE_CHECK", "1");
     cmd
 }
 
@@ -837,4 +841,59 @@ fn test_pdf_with_broken_page_template_is_refused() {
         assert!(stderr.contains(expected), "{stderr}");
         assert!(!pdf.exists(), "nothing is written");
     }
+}
+
+/// Renders `note.md` of `repo` with `--stdout`, with `MBR_GLOBAL_CONFIG`
+/// naming `global` (written first) and `extra` arguments; returns the HTML.
+fn stdout_with_global(repo: &TestRepo, global: &str, extra: &[&str]) -> String {
+    let dir = TempDir::new().expect("temp dir");
+    let global_path = dir.path().join("mbr").join("config.toml");
+    std::fs::create_dir_all(global_path.parent().expect("parent")).expect("mkdir");
+    std::fs::write(&global_path, global).expect("write global config");
+    let output = mbr_command()
+        .env("MBR_GLOBAL_CONFIG", &global_path)
+        .arg("--stdout")
+        .arg("-q")
+        .args(extra)
+        .arg(repo.path().join("note.md"))
+        .output()
+        .expect("failed to run the mbr binary");
+    assert!(
+        output.status.success(),
+        "--stdout failed:\n{}",
+        stderr_of(&output)
+    );
+    stdout_of(&output)
+}
+
+/// The user's global config file applies to every repository, below the
+/// repository's own `.mbr/config.toml`, and `--no-global-config` turns it off.
+#[test]
+fn test_global_config_layer_and_no_global_config_flag() {
+    let repo = TestRepo::new();
+    repo.create_markdown("note.md", "---\ntitle: A Note\n---\n# Heading\n");
+    let global = "title_prefix = \"G: \"\ntitle_suffix = \" | global\"\n[updates]\ncheck_on_startup = false\n";
+
+    let html = stdout_with_global(&repo, global, &[]);
+    assert!(
+        html.contains("<title>G: A Note | global</title>"),
+        "the global file did not apply:\n{html}"
+    );
+
+    std::fs::write(
+        repo.path().join(".mbr/config.toml"),
+        "title_suffix = \" | repo\"\n",
+    )
+    .expect("write repo config");
+    let html = stdout_with_global(&repo, global, &[]);
+    assert!(
+        html.contains("<title>G: A Note | repo</title>"),
+        "the repository's file must win over the global one:\n{html}"
+    );
+
+    let html = stdout_with_global(&repo, global, &["--no-global-config"]);
+    assert!(
+        html.contains("<title>A Note | repo</title>"),
+        "--no-global-config must drop the global layer:\n{html}"
+    );
 }

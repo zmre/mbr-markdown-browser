@@ -470,8 +470,10 @@ impl QuickLookTarget {
             .map(PathBuf::from)
             .unwrap_or_else(|| config::find_root_dir(&path));
 
-        // Load config for markdown extensions
-        let config = Config::read(&root_path).unwrap_or_default();
+        // Load config for markdown extensions. Never the user's global file:
+        // the appex is sandboxed, and a preview depends on the note's own
+        // repository alone.
+        let config = Config::read_without_global(&root_path).unwrap_or_default();
 
         let canonical = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
         let note = canonical(&path);

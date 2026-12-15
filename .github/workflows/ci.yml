@@ -471,7 +471,7 @@ jobs:
       # tests) and the Windows build in release.yml. `--no-default-features`
       # drops every subsystem, so each one is named; `gui` alone builds no
       # `mbr` binary at all (it needs `cli`).
-      MBR_FEATURES: gui,server,watcher,ssg,cli
+      MBR_FEATURES: gui,server,watcher,ssg,cli,update-check
     strategy:
       fail-fast: false
       matrix:

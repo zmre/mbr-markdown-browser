@@ -20,6 +20,7 @@ and how to work on it.
 | [Integration](integration/) | Using mbr with Obsidian, VS Code, Git, CI/CD, and other tools |
 | [Library API](library-api/) | Using mbr's note index from Rust: `mbr_core::Site` |
 | [Embedding mbr in an App](embedding/) | Using mbr's crates from another Rust program: its router, a host theme, rendering a note from a string |
+| [Changelog](../changelog/) | What changed in each release, and what to do when upgrading |
 
 ## Working on mbr
 

@@ -20,6 +20,8 @@ description: The fast, complete markdown browser and static site generator
 
 **Start here:** [Installation](getting-started/) · [Quick Start](getting-started/quickstart/)
 
+**What's new:** [Changelog](changelog/) — what changed in each release
+
 **Running mbr:** [GUI](modes/gui/) · [Server](modes/server/) · [Static sites](modes/build/) · [QuickLook](modes/quicklook/) · [iPhone and iPad](modes/ios/) — compared in [Modes of Operation](modes/)
 
 **Writing notes — [Markdown Syntax](markdown/):**
