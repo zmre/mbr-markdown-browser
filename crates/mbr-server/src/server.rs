@@ -8217,6 +8217,7 @@ impl Server {
                 incomplete_markers: &config.incomplete_markers,
                 wikilink_index: Some(config.repo.wikilink_index.clone()),
                 math_fences: true,
+                data_fences: true,
                 raw_html: config.raw_html,
                 fences: config.fences.clone(),
             },

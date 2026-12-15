@@ -1667,6 +1667,7 @@ mod tests {
             incomplete_markers: &[],
             wikilink_index: None,
             math_fences: true,
+            data_fences: true,
             raw_html: crate::raw_html::RawHtmlPolicy::Passthrough,
             fences: crate::fences::FenceRules::NONE,
         };

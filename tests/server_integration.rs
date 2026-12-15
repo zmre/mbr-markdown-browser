@@ -1661,6 +1661,39 @@ async fn test_math_fences_render_as_display_math() {
     );
 }
 
+/// A server page renders a data fence (```csv, …) as a table, keeping its
+/// review line, and an empty one as the code block it was.
+#[tokio::test]
+async fn test_data_fences_render_as_tables() {
+    let repo = TestRepo::new();
+    repo.create_markdown(
+        "data.md",
+        "# Data\n\n```csv\nitem,price\n\"pen, blue\",$1.50\n```\n\n```tsv header=false\na\tb\n```\n\n```csv\n```\n",
+    );
+
+    let server = TestServer::start(&repo).await;
+    let page = server.get_text("/data/").await;
+
+    assert!(
+        page.contains(
+            "<div class=\"mbr-table-scroll\"><table class=\"mbr-data-table\" data-mbr-line=\"3\">"
+        ),
+        "csv fence is a table with its line: {page}"
+    );
+    assert!(
+        page.contains("<tr><td>pen, blue</td><td class=\"mbr-num\">$1.50</td></tr>"),
+        "quoted cell and numeric column: {page}"
+    );
+    assert!(
+        page.contains("<tbody>\n<tr><td>a</td><td>b</td></tr>"),
+        "header=false tsv: {page}"
+    );
+    assert!(
+        page.contains("<code class=\"language-csv\"></code></pre>"),
+        "an empty fence stays code: {page}"
+    );
+}
+
 /// The print stylesheet hides chrome with an allowlist -- it hides *every*
 /// child of `<body>` that is not `<main>` (see the "Print Styles" section of
 /// `templates/theme.css`). That is only safe while the page templates actually

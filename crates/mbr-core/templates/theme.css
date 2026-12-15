@@ -1587,6 +1587,33 @@ html {
   margin-top: var(--pico-typography-spacing-top);
 }
 
+/* Data fences (```csv/tsv/psv/ssv, `tabular.rs`): compact, striped, numbers
+ * right-aligned in tabular figures. Cells keep a quoted field's newlines. */
+.mbr-data-table {
+  font-variant-numeric: tabular-nums;
+  font-size: 0.9375em;
+}
+
+.mbr-data-table :is(th, td) {
+  padding: calc(var(--pico-spacing) / 3) calc(var(--pico-spacing) / 1.5);
+  white-space: pre-line;
+  vertical-align: top;
+}
+
+.mbr-data-table thead th {
+  font-weight: 600;
+  border-bottom: 2px solid var(--pico-table-border-color, var(--pico-muted-border-color));
+}
+
+.mbr-data-table tbody tr:nth-child(even) :is(th, td) {
+  background-color: color-mix(in srgb, var(--pico-color) 5%, var(--pico-background-color));
+}
+
+.mbr-data-table .mbr-num {
+  text-align: right;
+  white-space: nowrap;
+}
+
 /*
  * A table written as raw HTML in the note (or injected by its script) has no
  * wrapper. On a phone it becomes its own scroll box -- the accessibility cost

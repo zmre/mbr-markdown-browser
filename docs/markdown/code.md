@@ -104,5 +104,6 @@ the default off.
 An app that embeds mbr can claim a fence language (`claimed_languages` in
 `.mbr/config.toml`, or `ServerConfig::claimed_languages`; see
 [Embedding mbr](../reference/embedding/#claimed-fence-languages)). Those
-fences get no highlighting, mermaid or math from mbr; the app draws them.
+fences get no highlighting, mermaid, math or [data table](data-tables/) from
+mbr; the app draws them.
 

@@ -42,6 +42,7 @@ calendar, contacts) is under [Features](../features/).
 | Images, video, audio, PDF | `![caption](demo.mp4)` | [Media](media/) |
 | Embeds | a bare YouTube, Giphy or web URL on its own line | [Media](media/#youtube-embedding) |
 | Chat transcripts | ```` ```chat ```` | [Chat Transcripts](chat/) |
+| Data tables | ```` ```csv ````, ```` ```tsv ````, ```` ```psv ````, ```` ```ssv ```` | [Data Tables](data-tables/) |
 
 Standard pulldown-cmark extensions, each documented upstream:
 [tables](https://pulldown-cmark.github.io/pulldown-cmark/third_party/gfm_table.html),
@@ -73,7 +74,7 @@ GFM-style tables with alignment:
 | D    |   E    |     F |
 
 A table wider than the page scrolls sideways by itself instead of widening the
-page.
+page. For pasted CSV or TSV, see [Data Tables](data-tables/).
 
 ## Strikethrough
 

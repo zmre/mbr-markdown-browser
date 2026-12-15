@@ -1,0 +1,13 @@
+[
+  {"depth":0,"kind":"heading","lines":[1,1],"level":1},
+  {"depth":0,"kind":"paragraph","lines":[3,3]},
+  {"depth":0,"kind":"code","lines":[5,10],"fenced":true,"lang":"csv"},
+  {"depth":0,"kind":"code","lines":[12,15],"fenced":true,"lang":"tsv"},
+  {"depth":0,"kind":"code","lines":[17,20],"fenced":true,"lang":"psv"},
+  {"depth":0,"kind":"code","lines":[22,25],"fenced":true,"lang":"ssv"},
+  {"depth":0,"kind":"code","lines":[27,28],"fenced":true,"lang":"CSV"},
+  {"depth":0,"kind":"list","lines":[30,35],"ordered":false,"tight":false},
+  {"depth":1,"kind":"item","lines":[30,35]},
+  {"depth":2,"kind":"paragraph","lines":[30,30]},
+  {"depth":2,"kind":"code","lines":[32,35],"fenced":true,"lang":"csv"}
+]
