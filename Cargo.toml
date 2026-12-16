@@ -51,6 +51,8 @@ arc-swap = "1.7"
 argon2 = "0.6"
 axum = { version = "0.8", features = ["http1", "http2", "json", "tokio", "tracing", "ws"] }
 clap = { version = "4.5", features = ["derive"] }
+# ```csv```/tsv/psv/ssv fences rendered as tables (mbr-core tabular.rs).
+csv = "1.4"
 ffmpeg-next = "9.0" # Direct dep to control log level (suppress warnings from metadata crate)
 figment = { version = "0.10", features = ["toml", "env"] }
 futures = "0.3.32"

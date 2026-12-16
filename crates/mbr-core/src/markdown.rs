@@ -1961,6 +1961,11 @@ pub struct RenderOptions<'a> {
     /// KaTeX (server, GUI, static build, CLI); QuickLook turns it off so a
     /// preview, which has no KaTeX, keeps a highlighted code block.
     pub math_fences: bool,
+    /// Render ```` ```csv ````/`tsv`/`psv`/`ssv` fences as tables
+    /// (`HtmlConfig::enable_data_fences`, [`crate::tabular`]). Needs no
+    /// script, so every caller turns it on, QuickLook included; off keeps
+    /// them ordinary code blocks.
+    pub data_fences: bool,
     /// What to do with HTML the author wrote in the note (`raw_html` in
     /// config). Applied to the parser's events only, never to mbr's own
     /// markup; see [`crate::raw_html`].
@@ -2286,6 +2291,7 @@ fn finish_render(
 
     // Read before `opts` is taken apart by pass 2.
     let math_fences = opts.math_fences;
+    let data_fences = opts.data_fences;
     let raw_html = opts.raw_html;
     let fences = opts.fences;
 
@@ -2345,6 +2351,7 @@ fn finish_render(
     );
     let html_config = crate::html::HtmlConfig {
         enable_math_fences: math_fences,
+        enable_data_fences: data_fences,
         fences,
         note_type,
         grid,
@@ -2660,6 +2667,7 @@ pub async fn render_with_cache(
         incomplete_markers,
         wikilink_index,
         math_fences: true,
+        data_fences: true,
         raw_html: crate::raw_html::RawHtmlPolicy::Passthrough,
         fences: crate::fences::FenceRules::NONE,
     };
@@ -2700,6 +2708,7 @@ pub async fn render_from_vault_with_cache(
         incomplete_markers,
         wikilink_index,
         math_fences: true,
+        data_fences: true,
         raw_html: crate::raw_html::RawHtmlPolicy::Passthrough,
         fences: crate::fences::FenceRules::NONE,
     };
@@ -3429,6 +3438,7 @@ pub fn render_sync(
             incomplete_markers,
             wikilink_index,
             math_fences: true,
+            data_fences: true,
             raw_html: crate::raw_html::RawHtmlPolicy::Passthrough,
             fences: crate::fences::FenceRules::NONE,
         },
@@ -3472,6 +3482,7 @@ pub fn render_sync_from_vault(
             incomplete_markers,
             wikilink_index,
             math_fences: true,
+            data_fences: true,
             raw_html,
             fences: fences.clone(),
         },
@@ -4484,6 +4495,7 @@ mod tests {
             incomplete_markers: &[],
             wikilink_index: None,
             math_fences: true,
+            data_fences: true,
             raw_html: crate::raw_html::RawHtmlPolicy::Passthrough,
             fences: crate::fences::FenceRules::NONE,
         }
@@ -8040,6 +8052,7 @@ https://gist.github.com/rpinna/b97f8505940f255e8ebbd9a17c76f3ea
             &root.join("note.md"),
             RenderOptions {
                 math_fences: false,
+                data_fences: true,
                 raw_html: crate::raw_html::RawHtmlPolicy::Passthrough,
                 ..plain_options(root, false)
             },
@@ -8048,6 +8061,48 @@ https://gist.github.com/rpinna/b97f8505940f255e8ebbd9a17c76f3ea
         .html;
         assert!(
             html.contains("<pre><code class=\"language-math\">x^2\n</code></pre>"),
+            "{html}"
+        );
+    }
+
+    /// Through the whole pipeline: a data fence is a table carrying its
+    /// source line, incomplete-marker highlighting leaves its cells alone (pass
+    /// 3 skips code blocks, and the event stream still holds one), and with
+    /// `data_fences` off it is the code block it always was.
+    #[test]
+    fn data_fences_through_the_pipeline() {
+        let root = Path::new("/nonexistent-mbr-test-root");
+        let source = "Intro.\n\n```csv\nitem,TODO\npen,3\n```\n\nAfter.\n";
+        let markers = ["TODO".to_string()];
+        let render = |data_fences: bool| {
+            render_str(
+                source,
+                &root.join("note.md"),
+                RenderOptions {
+                    data_fences,
+                    review: ReviewLines::Emit,
+                    mark_incomplete: true,
+                    incomplete_markers: &markers,
+                    ..plain_options(root, true)
+                },
+            )
+            .unwrap()
+            .html
+        };
+        let html = render(true);
+        assert!(
+            html.contains(r#"<table class="mbr-data-table" data-mbr-line="3">"#),
+            "{html}"
+        );
+        assert!(html.contains(r#"<th class="mbr-num">TODO</th>"#), "{html}");
+        assert!(!html.contains("mbr-incomplete"), "{html}");
+        assert!(
+            html.contains(r#"<p data-mbr-line="8">After.</p>"#),
+            "{html}"
+        );
+        let html = render(false);
+        assert!(
+            html.contains(r#"<pre data-mbr-line="3"><code class="language-csv">item,TODO"#),
             "{html}"
         );
     }
@@ -10427,6 +10482,7 @@ https://gist.github.com/rpinna/b97f8505940f255e8ebbd9a17c76f3ea
                 incomplete_markers: &[],
                 wikilink_index: None,
                 math_fences: true,
+                data_fences: true,
                 raw_html: crate::raw_html::RawHtmlPolicy::Passthrough,
                 fences: crate::fences::FenceRules::NONE,
             },
@@ -10636,6 +10692,7 @@ mod proptests {
             incomplete_markers: &markers,
             wikilink_index: None,
             math_fences: true,
+            data_fences: true,
             raw_html: crate::raw_html::RawHtmlPolicy::Passthrough,
             fences: crate::fences::FenceRules::NONE,
         };
@@ -10708,6 +10765,7 @@ mod proptests {
                 incomplete_markers: &[],
                 wikilink_index: None,
                 math_fences: true,
+                data_fences: true,
                 raw_html: crate::raw_html::RawHtmlPolicy::Passthrough,
                 fences: crate::fences::FenceRules::NONE,
             };
@@ -10773,6 +10831,7 @@ mod proptests {
                     incomplete_markers: &[],
                     wikilink_index: None,
                     math_fences: true,
+                    data_fences: true,
                     raw_html: crate::raw_html::RawHtmlPolicy::Passthrough,
                     fences: crate::fences::FenceRules::NONE,
                 },

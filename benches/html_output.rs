@@ -75,5 +75,51 @@ fn bench_push_html_no_sections(c: &mut Criterion) {
     group.finish();
 }
 
-criterion_group!(benches, bench_push_html_mbr, bench_push_html_no_sections);
+/// A note holding one ```csv fence of `rows` rows (a numeric and a quoted
+/// text column), so the two-pass table writer is measured against the same
+/// fence written as a code block.
+fn csv_fence_markdown(rows: usize) -> String {
+    let mut md = String::from("# Data\n\n```csv\nid,name,amount\n");
+    for i in 0..rows {
+        md.push_str(&format!(
+            "{i},\"Item {i}, boxed\",{}.{:02}\n",
+            i * 7,
+            i % 100
+        ));
+    }
+    md.push_str("```\n");
+    md
+}
+
+fn bench_data_fences(c: &mut Criterion) {
+    let mut group = c.benchmark_group("data_fences");
+
+    for rows in [100usize, 10_000] {
+        let content = csv_fence_markdown(rows);
+        let events: Vec<Event<'_>> = collect_events(&content);
+        group.throughput(Throughput::Bytes(content.len() as u64));
+        for (label, enabled) in [("table", true), ("code_block", false)] {
+            let config = HtmlConfig {
+                enable_data_fences: enabled,
+                ..HtmlConfig::mbr_defaults()
+            };
+            group.bench_with_input(BenchmarkId::new(label, rows), &events, |b, evts| {
+                b.iter(|| {
+                    let mut html = String::with_capacity(content.len() * 3);
+                    push_html_with_config(&mut html, evts.iter().cloned(), config.clone());
+                    html
+                });
+            });
+        }
+    }
+
+    group.finish();
+}
+
+criterion_group!(
+    benches,
+    bench_push_html_mbr,
+    bench_push_html_no_sections,
+    bench_data_fences
+);
 criterion_main!(benches);

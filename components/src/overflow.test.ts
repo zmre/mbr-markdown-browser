@@ -112,6 +112,19 @@ describe('theme.css: nothing widens the page', () => {
     }
   })
 
+  it('styles data-fence tables without making them blocks', () => {
+    // html.rs/tabular.rs put data fences in the same scroll wrapper; their own
+    // rules right-align number columns and must not undo the table display.
+    const num = rulesFor('.mbr-data-table .mbr-num').find((r) => r.conditions.length === 0)
+    expect(num).toBeDefined()
+    expect(declaration(num!, 'text-align')).toBe('right')
+    const table = rulesFor('.mbr-data-table').find((r) => r.conditions.length === 0)
+    expect(declaration(table!, 'font-variant-numeric')).toBe('tabular-nums')
+    for (const rule of rules.filter((r) => r.selector.includes('.mbr-data-table'))) {
+      expect(declaration(rule, 'display')).toBeUndefined()
+    }
+  })
+
   it('lets the docked sidebar layout shrink its content column below a wide table', () => {
     // A bare `1fr` has an `auto` minimum: the widest table sized the column
     // and the page scrolled sideways instead of the table's wrapper.

@@ -85,6 +85,22 @@ async fn test_build_creates_html_for_markdown() {
     assert!(html.contains("This is a test."));
 }
 
+/// A static build renders a data fence (```csv, …) as a table.
+#[tokio::test]
+async fn test_build_renders_data_fences_as_tables() {
+    let repo = TestRepo::new();
+    repo.create_markdown("data.md", "# Data\n\n```psv\nname|qty\npen|1,200\n```\n");
+
+    let output = build_site(&repo).await;
+    let html = fs::read_to_string(output.join("data").join("index.html")).unwrap();
+    assert!(html.contains("<table class=\"mbr-data-table\">"), "{html}");
+    assert!(
+        html.contains("<tr><td>pen</td><td class=\"mbr-num\">1,200</td></tr>"),
+        "{html}"
+    );
+    assert!(!html.contains("language-psv"), "{html}");
+}
+
 /// `.markdown` notes are built by default, at the same trailing-slash URL a
 /// `.md` note gets, and link to each other through it.
 #[tokio::test]

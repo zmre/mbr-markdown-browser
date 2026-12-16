@@ -98,6 +98,7 @@ pub mod site;
 pub mod slides;
 pub mod sorting;
 pub mod standalone;
+pub mod tabular;
 pub mod tag_index;
 pub mod task_index;
 pub mod task_query;

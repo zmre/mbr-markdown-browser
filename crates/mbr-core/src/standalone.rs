@@ -254,6 +254,7 @@ impl Renderer {
             incomplete_markers: &self.config.incomplete_markers,
             wikilink_index: self.wikilink_index.clone(),
             math_fences: true,
+            data_fences: true,
             raw_html: self.config.raw_html,
             fences: self.fences.clone(),
         }
