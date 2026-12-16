@@ -83,7 +83,12 @@ the signing secrets or spending a tag.
 ## Cutting a release
 
 ```sh
-./scripts/bump-version.sh 0.7.0   # rewrites the root Cargo.toml, updates Cargo.lock, runs benchmarks
+# 1. Finish the release notes: the changelog skill's release mode
+#    (/changelog release 0.7.0) renames "## Unreleased" to "## 0.7.0".
+scripts/changelog.sh check 0.7.0  # must pass; bump-version.sh runs it too
+scripts/changelog.sh notes 0.7.0  # preview the GitHub Release body
+# 2. Bump.
+./scripts/bump-version.sh 0.7.0   # checks the changelog, rewrites the root Cargo.toml, updates Cargo.lock, runs benchmarks
 git diff                          # review
 git add -A && git commit -m "Release v0.7.0"
 git tag v0.7.0
@@ -102,6 +107,76 @@ also pinned to each other (`mbr-core = { path = …, version = "=X.Y.Z" }` in
 `[workspace.dependencies]`), and `bump-version.sh` rewrites those pins in the
 same pass. Nothing else carries the version: `flake.nix` reads
 `workspace.package.version`, and `mbr --version` is `CARGO_PKG_VERSION`.
+
+## Release notes
+
+[`docs/changelog.md`](../changelog.md) is the only place release notes are
+written. It is a page of this manual, and each version's section is published
+verbatim as that version's GitHub Release body. GitHub's generated "What's
+Changed" list is no longer used.
+
+### Keeping `## Unreleased` current
+
+The changelog is kept current as PRs land, not written at release time:
+
+- A PR with a user-visible change adds its bullet under `## Unreleased`
+  (CLAUDE.md says so). The sections are **Upgrading**, **New**, **Changed** and
+  **Fixed**, in that order, each only when it has entries; the style rules are
+  in the changelog skill (`.claude/skills/changelog/SKILL.md`).
+- The skill's **sync** mode catches what was missed. It runs
+  `scripts/changelog-input.sh`, which lists every PR on `main`'s first-parent
+  line since the newest stable tag (squash merges ending `(#N)` and merge
+  commits both count) with its description and commits, and marks each one
+  cited or uncited in the changelog; then it checks each uncited PR against the
+  code and docs and drafts the missing bullets.
+- A bullet the author could not confirm carries `<!-- check: question -->`.
+  The release refuses to ship while any remain in its section.
+
+```sh
+scripts/changelog-input.sh                  # newest stable v* tag..HEAD
+scripts/changelog-input.sh --uncited        # only PRs the changelog doesn't cite
+scripts/changelog-input.sh v0.8.1 v0.9.0    # any range
+```
+
+It needs `gh` (logged in) and `jq` for PR descriptions; without them it still
+lists every PR, with the commit message in place of the description.
+
+### Releasing the notes
+
+The skill's **release X.Y.Z** mode runs sync, renames `## Unreleased` to
+`## X.Y.Z`, adds `Released YYYY-MM-DD.` and a fresh empty `## Unreleased`, and
+lists any `check` notes left. It never tags, pushes or publishes.
+
+`scripts/changelog.sh` reads the file for a release:
+
+| Command | Does |
+|---------|------|
+| `check X.Y.Z` | Fails (exit 1) when there is no `## X.Y.Z` section, the section has no bullet, or it still holds a `<!-- check` note. A missing `Released` line is a warning. |
+| `check unreleased` | Fails when `## Unreleased` holds a `<!-- check` note. |
+| `notes X.Y.Z` | Runs the check and refuses on any problem, then prints the release body: the section with its relative doc links rewritten to `https://zmre.github.io/mbr-markdown-browser/…` URLs (anchors kept), the downloads and installation text, and a compare link from the previous stable tag. |
+
+A **prerelease** (`X.Y.Z-rc.N`) has no section of its own: it publishes
+`## Unreleased` as it stands, checked for `check` notes only. The compare link
+always starts at the previous *stable* tag, so `v0.5.1`'s covers everything
+since `v0.5.0`, not just the delta from `v0.5.1-rc1`.
+
+The downloads table and installation text live in `changelog.sh`'s
+`print_footer`, the one copy; edit them there.
+
+Where it is enforced:
+
+- **`scripts/bump-version.sh`** runs `changelog.sh check` first, before the
+  benchmarks, and **refuses** to bump when it fails, for stable and prerelease
+  versions alike: release.yml would refuse that tag anyway, and a bump that
+  cannot ship is better stopped in a second than after the tag is pushed.
+  `SKIP_CHANGELOG_CHECK=1` bumps regardless (to try a version locally); the
+  workflow still checks.
+- **release.yml's `changelog` job** runs `check` before anything else; the
+  build and test jobs wait for it, so a bad entry fails the run in seconds. It
+  is enforced for a tag push and for a dispatch with `dry_run` unchecked; a dry
+  run only warns, so packaging can be exercised before the entry exists.
+- **release.yml's "Write release notes" step** runs `notes` for the body, so an
+  entry that changed between the two would still be refused.
 
 ## One-time Apple setup
 

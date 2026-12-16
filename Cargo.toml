@@ -123,6 +123,9 @@ reqwest = { version = "0.13", default-features = false, features = ["rustls-no-p
 rpassword = "7"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
 scraper = "0.29"
+# The update check's version compare (`update-check` feature). Already in the
+# tree at this major version, so naming it adds no crate.
+semver = "1.0"
 serde = { version = "1.0", features = ["derive"] }
 # preserve_order: frontmatter maps keep their authored order (contact fields,
 # site.json, templates). Tera 1 used to switch it on for the whole graph.
@@ -132,6 +135,11 @@ tempfile = "3.27"
 tera = { version = "2.4", features = ["preserve_order", "fast"] }
 thiserror = "2.0"
 tokio = { version = "1.53", features = ["rt-multi-thread", "macros", "sync", "time", "net", "fs", "io-util"] }
+# Writing the update check's `[updates]` table into the user's global config
+# with comments and other keys kept (`update-check` feature). The version
+# figment's `toml` 0.8 already brings in, with its default features, so it adds
+# no crate.
+toml_edit = "0.22"
 tower = { version = "0.5", features = ["util"] }
 tower-http = { version = "0.7", features = ["fs", "trace", "set-header", "compression-gzip"] }
 tracing = "0.1"
@@ -245,7 +253,7 @@ bench = false
 # Windows ships everything except `media-metadata`; that exact list is
 # `minimalFeatures` in flake.nix, and ci.yml/release.yml repeat it, so change
 # all three together.
-default = ["gui", "media-metadata", "server", "watcher", "ssg", "cli"]
+default = ["gui", "media-metadata", "server", "watcher", "ssg", "cli", "update-check"]
 # GUI feature enables native window/browser functionality (wry, tao, muda, rfd)
 # plus the per-platform system-URL-handler crates `external_open` uses to send
 # off-site links to the user's browser/mail client instead of the mbr window.
@@ -295,6 +303,15 @@ cli = ["server", "ssg", "dep:clap", "dep:rpassword", "dep:tracing-subscriber"]
 # the `uniffi-bindgen` binary that generates the Swift bindings. The staticlib
 # the QuickLook extension links is built from `mbr-ffi` directly.
 ffi = ["dep:mbr-ffi", "dep:uniffi"]
+# The opt-in check for a newer release (`update_check.rs`): `mbr -s` and the
+# GUI. Off in a host application's `gui`-only build.
+update-check = [
+    "dep:reqwest",
+    "dep:semver",
+    "dep:serde",
+    "dep:serde_json",
+    "dep:toml_edit",
+]
 
 [dependencies]
 mbr-core.workspace = true
@@ -308,11 +325,16 @@ image = { workspace = true, optional = true }
 parking_lot.workspace = true
 pathdiff.workspace = true
 percent-encoding.workspace = true
+# `update_check` (update-check feature): GitHub's latest-release request.
+reqwest = { workspace = true, optional = true }
 rpassword = { workspace = true, optional = true }
+semver = { workspace = true, optional = true }
+serde = { workspace = true, optional = true }
 # `pdf_export` (gui): the export flag it injects and the page's ready message.
 serde_json = { workspace = true, optional = true }
 thiserror.workspace = true
 tokio.workspace = true
+toml_edit = { workspace = true, optional = true }
 tracing.workspace = true
 tracing-subscriber = { workspace = true, optional = true }
 url.workspace = true

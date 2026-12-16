@@ -68,6 +68,7 @@ pub mod fences;
 pub mod flashcards;
 pub mod frontmatter;
 pub mod frontmatter_links;
+pub mod global_config;
 pub mod grid;
 pub mod host_head;
 pub mod html;

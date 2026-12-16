@@ -518,6 +518,11 @@
       };
 
       # Feature set for the CLI binary and checks.
+      # Built on top of the default features, so `update-check` is in: the
+      # release downloads (DMG, tarballs, the Homebrew cask) are this binary
+      # copied out of the store and should check. A copy run *from* the store
+      # (a nix install) never checks: `update_check::channel_for` sees
+      # `/nix/store` and turns the check, its question and its menu items off.
       # `ffi` (UniFFI/Swift bindings) is only needed for the macOS QuickLook
       # extension, so it's enabled on Darwin only — Linux/Windows builds skip
       # compiling the Swift bindings generator entirely.
@@ -668,13 +673,14 @@
         });
 
       # The exact feature set Windows ships: every default subsystem except
-      # media-metadata, and no ffi. Used with `--no-default-features`, so each
+      # media-metadata, and no ffi. `update-check` is in it: Windows copies
+      # (MSI, zip) check for updates like the macOS/Linux downloads. Used with `--no-default-features`, so each
       # subsystem feature has to be named (Cargo.toml `[features]`); `gui`
       # alone would build a library with no `mbr` binary in it. Bound once so
       # `packages.clippy-minimal`, `packages.tests-minimal`, and ci.yml's and
       # release.yml's Windows jobs cannot drift apart silently (the workflows
       # spell the same string out; change them together).
-      minimalFeatures = "gui,server,watcher,ssg,cli";
+      minimalFeatures = "gui,server,watcher,ssg,cli,update-check";
 
       # Dependency artifacts for the minimal feature set.
       #

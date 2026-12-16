@@ -94,6 +94,7 @@ Supported media types are detected by file extension:
 | `--transcode` | [EXPERIMENTAL] Enable dynamic video transcoding to 720p/480p (server/GUI mode only). Not needed for [automatic playback recovery](configuration.md#automatic-playback-recovery), which is a stream copy and is always available. | `false` |
 | `--edit` | Enable the in-browser markdown editing endpoints (server/GUI mode). Loopback callers may edit without a token (still CSRF-protected); non-loopback callers require a token. Beats `edit_enabled` in config. See [editing](../features/editing.md). | GUI: on, server: off |
 | `--no-edit` | Disable in-browser editing, whatever `.mbr/config.toml` or `MBR_EDIT_ENABLED` says. Mainly for the GUI, where editing is on by default; applies to every folder the GUI opens. Conflicts with `--edit`. | (unset) |
+| `--no-global-config` | Don't read your [global config file](configuration.md#global-config-file) (`~/.config/mbr/config.toml`, `%APPDATA%\mbr\config.toml`, or the file `MBR_GLOBAL_CONFIG` names): only the repository's `.mbr/config.toml`, `MBR_*` variables and flags apply. Beats `MBR_GLOBAL_CONFIG`; applies to every folder the GUI opens. The [update check](../features/updates.md) then never asks or checks at startup (its answers live in that file); **Check for Updates…** still works. Also `MBR_GLOBAL_CONFIG=off`. | (unset: the file is read) |
 | `--generate-edit-token` | Prompt for a password (blank to auto-generate a random token), print the token and the `edit_token_hash` config line, then exit. Writes nothing to disk. | |
 | `-v, --verbose` | Increase log verbosity | warn level |
 | `-q, --quiet` | Suppress output except errors | |
@@ -181,6 +182,9 @@ mbr -s --edit ~/notes
 
 # Open the GUI read-only (editing is on by default there)
 mbr --no-edit ~/notes
+
+# Ignore your own ~/.config/mbr/config.toml for this run
+mbr -b --no-global-config ~/notes
 
 # Generate a hashed editing token for remote use
 mbr --generate-edit-token

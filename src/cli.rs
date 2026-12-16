@@ -272,6 +272,15 @@ pub struct Args {
     #[arg(long, conflicts_with = "edit")]
     pub no_edit: bool,
 
+    /// Don't read your own global configuration file
+    /// (`~/.config/mbr/config.toml`; `%APPDATA%\mbr\config.toml` on Windows;
+    /// or the file `MBR_GLOBAL_CONFIG` names): only the repository's
+    /// `.mbr/config.toml`, `MBR_*` variables and flags apply. Applies to every
+    /// folder the GUI opens. The update check then never asks or checks at
+    /// startup, having nowhere to keep its answer.
+    #[arg(long)]
+    pub no_global_config: bool,
+
     /// Generate a hashed editing token from a password (prompted; leave blank to
     /// auto-generate a random token), print the token and the `edit_token_hash`
     /// config line, then exit. Nothing is written to disk.
@@ -617,6 +626,7 @@ mod tests {
             transcode: false,
             edit: false,
             no_edit: false,
+            no_global_config: false,
             generate_edit_token: false,
         }
     }

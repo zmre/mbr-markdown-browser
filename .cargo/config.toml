@@ -55,3 +55,13 @@ jobs = 8
 # CI import assertions work unchanged either way. See TODO.md.
 [target.'cfg(all(windows, target_env = "msvc"))']
 rustflags = ["-C", "target-feature=+crt-static"]
+
+# Never read the developer's own global config file (~/.config/mbr/config.toml,
+# %APPDATA%\mbr\config.toml) from anything cargo runs: every test binary (which
+# call `Config::read` in-process) and the `mbr` they spawn, so a personal
+# setting cannot change a test's outcome. Not forced: to try the global layer
+# with `cargo run`, set `MBR_GLOBAL_CONFIG` to the file in your shell. Like the
+# rustflags above, `cargo install` never reads this file, so installed copies
+# are unaffected.
+[env]
+MBR_GLOBAL_CONFIG = { value = "off", force = false }

@@ -209,6 +209,9 @@ async fn run(args: cli::Args) -> Result<ExitCode, MbrError> {
     if args.no_edit {
         mbr::config::disable_editing_for_process();
     }
+    if args.no_global_config {
+        mbr::global_config::disable_global_config_for_process();
+    }
 
     // Initialize tracing/logging based on verbosity flags
     // Use try_init to allow server to re-configure if needed (it uses tower_http logging)
@@ -545,6 +548,10 @@ async fn run(args: cli::Args) -> Result<ExitCode, MbrError> {
         // without a restart, read again exactly as above.
         let reader = cli::config_reader(absolute_path.clone(), false, args.clone());
         let server = mbr::live::LiveServer::init(config.clone(), false, reader)?;
+        // In the background: prints one line beside the banner when a newer
+        // version exists and the user turned the check on (never asks).
+        #[cfg(feature = "update-check")]
+        mbr::update_check::spawn_server_check();
 
         let url_path = mbr::launch_url::build_url_path(
             &path_relative_to_root,

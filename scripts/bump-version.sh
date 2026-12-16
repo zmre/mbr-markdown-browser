@@ -25,6 +25,23 @@ if ! [[ "$NEW_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[a-zA-Z0-9.]+)?$ ]]; then
     exit 1
 fi
 
+# The release notes must be ready before anything else happens: release.yml
+# publishes docs/changelog.md's `## X.Y.Z` section (`## Unreleased` for an rc)
+# and refuses a missing or empty one, or one still holding `<!-- check -->`
+# notes. Refusing here, before the benchmarks, finds that out in a second
+# rather than after the tag is pushed. Write the entry first with the changelog
+# skill's release mode (.claude/skills/changelog), which renames
+# `## Unreleased` to `## X.Y.Z`. SKIP_CHANGELOG_CHECK=1 bumps anyway (e.g. to
+# try a version locally); the release workflow still checks.
+if [[ "${SKIP_CHANGELOG_CHECK:-}" == "1" ]]; then
+    echo "Skipping the changelog check (SKIP_CHANGELOG_CHECK=1); release.yml will still run it."
+elif ! "$SCRIPT_DIR/changelog.sh" check "$NEW_VERSION"; then
+    echo ""
+    echo "Error: docs/changelog.md is not ready for $NEW_VERSION (see above)."
+    echo "Finish the entry (changelog skill, release mode), or set SKIP_CHANGELOG_CHECK=1."
+    exit 1
+fi
+
 # Run benchmarks for this release
 if [[ "${SKIP_BENCHMARKS:-}" != "1" ]]; then
     echo "Running benchmarks for v$NEW_VERSION..."

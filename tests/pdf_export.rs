@@ -35,6 +35,8 @@ fn mbr_pdf(note: &Path, extra: &[&str]) -> (std::process::ExitStatus, String, Ve
         .arg(note)
         .args(extra)
         .env_remove("RUST_LOG")
+        // Never the developer's own global config file.
+        .env("MBR_GLOBAL_CONFIG", "off")
         .output()
         .expect("run mbr");
     (

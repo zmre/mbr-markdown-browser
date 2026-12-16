@@ -34,9 +34,48 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  # The release notes are docs/changelog.md's section for this version
+  # (scripts/changelog.sh; docs/reference/releasing.md). Checked first, in
+  # seconds, so a missing or unfinished entry fails the run before any build
+  # or test spends its minutes -- the two jobs with no other `needs` wait on
+  # this one, and everything else waits on them.
+  #
+  # Enforced when the run will publish (a tag push, or a dispatch with
+  # dry_run unchecked: the same rule as validate-version's `sign`). A dry run
+  # only warns, so the packaging can be exercised before the entry is written.
+  # A prerelease (rc) version publishes the `## Unreleased` section and is
+  # checked only for `<!-- check -->` notes.
+  changelog:
+    name: Check Changelog
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Check docs/changelog.md has this version's entry
+        env:
+          # Through the environment, never interpolated: see validate-version.
+          INPUT_VERSION: ${{ github.event.inputs.version }}
+          INPUT_DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == "push" ]]; then
+            VERSION="${GITHUB_REF#refs/tags/v}"
+          else
+            VERSION="$INPUT_VERSION"
+          fi
+          if scripts/changelog.sh check "$VERSION"; then
+            exit 0
+          fi
+          if [[ "$GITHUB_EVENT_NAME" == "push" || "$INPUT_DRY_RUN" == "false" ]]; then
+            echo "::error::docs/changelog.md is not ready for $VERSION (see above). Fix it with the changelog skill, then re-tag."
+            exit 1
+          fi
+          echo "::warning::docs/changelog.md is not ready for $VERSION; a dry run carries on, a real release would stop here."
+
   # Build frontend components - needed by test job
   build-components:
     name: Build Components
+    needs: changelog
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -138,6 +177,7 @@ jobs:
   # invocation to `path:.`, this decoupling silently becomes wrong.
   test:
     name: Test (${{ matrix.os }})
+    needs: changelog
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: true
@@ -367,7 +407,7 @@ jobs:
         # Same list as ci.yml's Windows job and flake.nix's `minimalFeatures`:
         # every default subsystem except media-metadata. `gui` alone would
         # build no `mbr` binary (it needs `cli`).
-        run: cargo build --release -p mbr-markdown-browser --no-default-features --features gui,server,watcher,ssg,cli
+        run: cargo build --release -p mbr-markdown-browser --no-default-features --features gui,server,watcher,ssg,cli,update-check
 
       # Duplicated from ci.yml on purpose: this job builds the exe that actually
       # ships, and a release must not be able to go out with a CRT dependency
@@ -615,9 +655,9 @@ jobs:
       contents: write
 
     steps:
-      # fetch-depth: 0 for the tags — the "Generate release notes" step below
-      # picks the changelog base itself and needs the full tag list. The default
-      # shallow checkout fetches only the tagged commit.
+      # fetch-depth: 0 for the tags — the "Write release notes" step below
+      # picks the compare link's base tag itself and needs the full tag list.
+      # The default shallow checkout fetches only the tagged commit.
       - name: Checkout
         uses: actions/checkout@v7
         with:
@@ -646,168 +686,29 @@ jobs:
           echo "Release files:"
           ls -la
 
-      # Pin the changelog base explicitly instead of letting GitHub infer it.
+      # The body is docs/changelog.md's section for this version (`## Unreleased`
+      # for an rc), with its doc links made absolute, followed by the downloads
+      # and installation text and a compare link -- all printed by
+      # scripts/changelog.sh, which holds the one copy of that text. The
+      # `changelog` job already checked the entry; `notes` checks again and
+      # refuses rather than publish an unfinished one.
       #
-      # `generate_release_notes: true` on softprops/action-gh-release delegates
-      # the choice of "previous tag" to GitHub, which picked a base far back in
-      # history and produced a What's Changed list spanning many releases —
-      # hand-edited after every tag. softprops exposes no `previous_tag_name`
-      # input, so we call the generate-notes API ourselves and append the result
-      # to the body below (the same position GitHub would have put it).
-      #
-      # Base = highest *stable* tag below the current one. A '-' in the version
-      # marks a prerelease, matching the `prerelease:` rule on the release step,
-      # so rc tags are never the base: v0.5.1's notes cover everything since
-      # v0.5.0 rather than just the delta from v0.5.1-rc1.
-      #
-      # target_commitish is required because on workflow_dispatch the tag does
-      # not exist yet — the release action creates it.
-      - name: Generate release notes
+      # The compare link's base is the highest *stable* tag below this version
+      # (a '-' marks a prerelease, matching the `prerelease:` rule below), so
+      # v0.5.1's link covers everything since v0.5.0 rather than the delta
+      # from v0.5.1-rc1. That is what the checkout's fetch-depth: 0 is for.
+      - name: Write release notes
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           VERSION: ${{ needs.validate-version.outputs.version }}
-          TAG: ${{ github.event_name == 'push' && github.ref_name || format('v{0}', needs.validate-version.outputs.version) }}
         run: |
           set -euo pipefail
+          scripts/changelog.sh notes "$VERSION" > release_notes.md
+          cat release_notes.md
 
-          # Splice the current version into the stable-tag list, sort, and take
-          # the line before it. Handles the first-ever release (nothing before
-          # it, so PREV lands on CURRENT itself) via the guard below.
-          CURRENT="v${VERSION}"
-          # The `|| true` matters: with `set -euo pipefail`, a repo whose tags are
-          # all prereleases makes this grep exit 1 and takes the whole step with
-          # it. The outer grep needs no guard — CURRENT is always in its input.
-          PREV=$(
-            { git tag --list 'v*' | { grep -v -- '-' || true; }; echo "$CURRENT"; } \
-              | sort -V -u \
-              | grep -B1 -Fx -- "$CURRENT" \
-              | head -n1
-          )
-          if [ "$PREV" = "$CURRENT" ]; then
-            echo "No earlier stable tag; generating notes over full history."
-            PREV=""
-          else
-            echo "Changelog base: $PREV -> $TAG"
-          fi
-
-          if [ -n "$PREV" ]; then
-            gh api "repos/${GITHUB_REPOSITORY}/releases/generate-notes" \
-              -f tag_name="$TAG" \
-              -f target_commitish="${GITHUB_SHA}" \
-              -f previous_tag_name="$PREV" \
-              --jq .body > generated_notes.md
-          else
-            gh api "repos/${GITHUB_REPOSITORY}/releases/generate-notes" \
-              -f tag_name="$TAG" \
-              -f target_commitish="${GITHUB_SHA}" \
-              --jq .body > generated_notes.md
-          fi
-
-          cat << 'EOF' > release_notes.md
-          ## mbr v${{ needs.validate-version.outputs.version }}
-
-          ### Downloads
-
-          | Platform | Architecture | Download |
-          |----------|--------------|----------|
-          | macOS (app) | ARM64 (Apple Silicon) | `mbr-macos-arm64.dmg` |
-          | macOS (app) | ARM64 (Apple Silicon) | `mbr-macos-arm64.tar.gz` |
-          | macOS (CLI) | ARM64 (Apple Silicon) | `mbr-cli-macos-arm64.tar.gz` |
-          | Linux | x86_64 | `mbr-linux-x86_64.tar.gz` |
-          | Linux | ARM64 (aarch64) | `mbr-linux-arm64.tar.gz` |
-          | Windows (installer) | x86_64 | `mbr-windows-x86_64.msi` |
-          | Windows (installer) | ARM64 | `mbr-windows-aarch64.msi` |
-          | Windows (portable) | x86_64 | `mbr-windows-x86_64.zip` |
-          | Windows (portable) | ARM64 | `mbr-windows-aarch64.zip` |
-
-          > **Intel Macs are no longer supported.** Starting with this release there
-          > are no x86_64 macOS builds — the DMG and tarballs are Apple Silicon only.
-          > Intel users can still build from source (`cargo install --git ...`, or
-          > `nix build .#mbr`, both of which work on x86_64-darwin).
-
-          ### Installation
-
-          **macOS (Homebrew):**
-          ```bash
-          brew tap zmre/mbr https://github.com/zmre/mbr-markdown-browser
-          brew install --cask zmre/mbr/mbr
-          ```
-
-          This installs the same notarized `MBR.app` as the DMG and puts `mbr`
-          on your PATH. Later releases arrive with `brew upgrade`.
-
-          **macOS (DMG):** download `mbr-macos-arm64.dmg`, open it, and drag
-          `MBR.app` to the Applications folder. This DMG is signed with a
-          Developer ID certificate and notarized by Apple, so it opens
-          normally — no Gatekeeper workaround needed.
-
-          **macOS (tarball):**
-          ```bash
-          tar xzf mbr-macos-arm64.tar.gz
-          cp -r MBR.app /Applications/
-          ```
-
-          The tarball's `MBR.app` is only ad-hoc signed (not notarized), so its
-          first launch is blocked by Gatekeeper. Right-click `MBR.app` →
-          **Open** → **Open**, or run:
-
-          ```bash
-          xattr -dr com.apple.quarantine /Applications/MBR.app
-          ```
-
-          Prefer the DMG above if you'd rather skip that step.
-
-          **Linux:** pick the tarball matching `uname -m` — `x86_64` or `aarch64`.
-          ```bash
-          tar xzf mbr-linux-x86_64.tar.gz   # or mbr-linux-arm64.tar.gz
-          sudo mv mbr /usr/local/bin/
-          ```
-
-          **Windows (installer):** download `mbr-windows-x86_64.msi` (or
-          `mbr-windows-aarch64.msi` on ARM64) and open it: **Next**,
-          **Install**, then **Finish** (with **Launch mbr** checked, mbr
-          starts). It installs mbr into Program Files with a Start Menu entry, adds mbr to **Open with** for
-          `.md` files, and adds **Open in mbr** to folders' right-click menu
-          (under **Show more options** on Windows 11). Starting mbr from the
-          Start Menu asks which folder or file to open.
-
-          The installer is **not code-signed**, so Windows SmartScreen warns
-          when you open it ("Windows protected your PC"): click **More info**,
-          then **Run anyway**. Uninstall from **Settings → Apps → Installed
-          apps**. Installing a newer release replaces the old one.
-
-          **Windows (portable):** unzip `mbr-windows-x86_64.zip` (or
-          `mbr-windows-aarch64.zip`) and double-click `mbr.exe`; nothing is
-          installed. Its `data` folder keeps mbr's browser data (review notes,
-          preferences) beside `mbr.exe`, so the folder can move between
-          machines; delete `data` to use `%LOCALAPPDATA%` instead. Unsigned
-          too, so SmartScreen may warn the same way.
-
-          Both need no Visual C++ Redistributable (the C runtime is linked
-          statically) and use the Microsoft Edge WebView2 runtime, preinstalled
-          on Windows 11 and current Windows 10 (without it, mbr says so and
-          links the download). `mbr.exe` is a windowed program:
-          run from a terminal it still prints its output there, but the prompt
-          returns before it does — use `start /wait mbr …` (cmd) or
-          `Start-Process -Wait mbr …` (PowerShell) to wait for it and read its
-          exit code. Windows builds do not include video metadata/transcoding or
-          PDF cover extraction.
-
-          ### Verification
-
-          Verify downloads using the SHA256SUMS file:
-          ```bash
-          sha256sum -c SHA256SUMS
-          ```
-          EOF
-
-          # Where `generate_release_notes: true` used to splice its output in.
-          cat generated_notes.md >> release_notes.md
-
-      # No `generate_release_notes` — the step above already appended notes
-      # generated against an explicit base tag. Turning it back on would make
-      # GitHub append a *second* What's Changed section over its own inferred
-      # range.
+      # No `generate_release_notes`: the notes are the changelog's, written
+      # above. Turning it on would make GitHub append its own What's Changed
+      # list, over a base tag of its choosing (it once picked one far back in
+      # history and listed PRs from many releases).
       - name: Create GitHub Release
         uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
         with:

@@ -44,6 +44,12 @@ no syntax beyond ordinary markdown and a line of frontmatter.
 | [Copying Text and Pages](copying/) | Copy a selection or the whole note as its markdown source or as rich text, without mbr's buttons and markers |
 | [PDF Export](pdf-export/) | Save a note as a PDF as mbr renders it: File → Save as PDF…, or `mbr --pdf` in a script |
 
+## The app itself
+
+| Feature | What it is |
+|---------|------------|
+| [Checking for Updates](updates/) | An opt-in check for a newer release: asked once, Help → Check for Updates… (the mbr menu on macOS) |
+
 ## Where each feature works
 
 | Feature | GUI | Server | Static site | iOS | QuickLook |
@@ -61,5 +67,6 @@ no syntax beyond ordinary markdown and a line of frontmatter.
 | Review notes | ✓ | ✓ | | with a keyboard | |
 | Copy markdown / rich | ✓ (and the Edit menu) | ✓ (markdown with `--edit`, else text) | ✓ (text, not markdown) | ✓ | |
 | PDF export | ✓ (File → Save as PDF…; also `mbr --pdf`) | | | | |
+| Update check | ✓ (opt-in; not in Nix installs) | ✓ (once turned on; prints one line) | | | |
 
 The modes themselves are described in [Modes of Operation](../modes/).
