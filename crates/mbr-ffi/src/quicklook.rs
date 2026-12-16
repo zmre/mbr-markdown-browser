@@ -800,6 +800,7 @@ impl QuickLookTarget {
                 // A preview inlines no KaTeX, so a math fence stays a
                 // highlighted code block: readable TeX, not an unstyled div.
                 math_fences: false,
+                data_fences: true,
                 raw_html: config.raw_html,
                 fences: config.fence_rules(),
             },
@@ -2861,6 +2862,18 @@ mod tests {
         // the math-fence markup in its rules and comments.
         let body = &html[html.find("<h1").expect("rendered heading")..];
         assert!(!body.contains("math-display"), "{body}");
+    }
+
+    /// Data fences need no script, so a preview renders them as tables, and
+    /// the inlined theme.css styles them.
+    #[test]
+    fn test_data_fence_is_a_table() {
+        let (_dir, html) = preview_file("note.md", b"# Data\n\n```csv\na,b\nx,2\n```\n");
+        assert!(html.contains(".mbr-data-table"), "theme.css is inlined");
+        let body = &html[html.find("<h1").expect("rendered heading")..];
+        assert!(body.contains("<table class=\"mbr-data-table\">"), "{body}");
+        assert!(body.contains("<td class=\"mbr-num\">2</td>"), "{body}");
+        assert!(!body.contains("language-csv"), "{body}");
     }
 
     #[test]

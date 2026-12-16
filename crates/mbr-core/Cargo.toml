@@ -32,6 +32,7 @@ ffmpeg-static = ["ffmpeg-next/static", "metadata/static"]
 aho-corasick.workspace = true
 ammonia.workspace = true
 argon2.workspace = true
+csv.workspace = true
 figment.workspace = true
 futures.workspace = true
 getrandom.workspace = true

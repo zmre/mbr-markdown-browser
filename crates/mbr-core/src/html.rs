@@ -31,6 +31,7 @@
 //! | **Section wrapping** | `enable_sections` | Wraps content in `<section>` tags with `<hr>` as dividers |
 //! | **Mermaid diagrams** | `enable_mermaid` | Renders \`\`\`mermaid blocks as `<pre class="mermaid">` |
 //! | **Math fences** | `enable_math_fences` | Renders \`\`\`latex/katex/math/asciimath blocks as `<div class="math math-display">` |
+//! | **Data fences** | `enable_data_fences` | Renders \`\`\`csv/tsv/psv/ssv blocks as `<table class="mbr-data-table">` ([`crate::tabular`]) |
 //!
 //! ## Usage
 //!
@@ -53,6 +54,7 @@
 //! - Added `container_depth` field so section boundaries are only emitted at
 //!   top level (a `</section>` inside a blockquote or list mis-nests)
 //! - Added `codeblock_state` field for mermaid and math-fence closing tag handling
+//! - Added `data_fence` field: a data fence's text is buffered and written as a table
 //! - Link and image destinations with a script-capable scheme (`javascript:`,
 //!   `vbscript:`, non-image `data:`) are replaced with an inert value
 //! - Images are emitted with `loading="lazy" decoding="async"`
@@ -64,6 +66,7 @@ use std::collections::HashMap;
 
 use crate::attrs::ParsedAttrs;
 use crate::fences::FenceRules;
+use crate::tabular::{self, TabularFence};
 use crate::tasks::{Annotations, TaskPriority, TaskStatus};
 use jiff::civil::{DateTime, Time};
 use pulldown_cmark_escape::IoWriter;
@@ -126,6 +129,11 @@ pub struct HtmlConfig {
     /// highlighted code block of TeX reads better than an unstyled `<div>`.
     pub enable_math_fences: bool,
 
+    /// Render \`\`\`csv, \`\`\`tsv, \`\`\`psv and \`\`\`ssv code blocks as a
+    /// `<table class="mbr-data-table">` ([`crate::tabular`]). Needs no
+    /// script, so it is on everywhere mbr renders, QuickLook included.
+    pub enable_data_fences: bool,
+
     /// Attributes for each section (by 1-based index).
     ///
     /// Section 0 is the first section (before any `---`), section 1 is after the
@@ -179,6 +187,7 @@ impl HtmlConfig {
             enable_sections: true,
             enable_mermaid: true,
             enable_math_fences: true,
+            enable_data_fences: true,
             section_attrs: HashMap::new(),
             block_lines: Vec::new(),
             fences: FenceRules::NONE,
@@ -193,6 +202,7 @@ impl HtmlConfig {
             enable_sections: true,
             enable_mermaid: true,
             enable_math_fences: true,
+            enable_data_fences: true,
             section_attrs,
             block_lines: Vec::new(),
             fences: FenceRules::NONE,
@@ -214,6 +224,7 @@ impl HtmlConfig {
             enable_sections: true,
             enable_mermaid: true,
             enable_math_fences: true,
+            enable_data_fences: true,
             section_attrs,
             block_lines,
             fences: FenceRules::NONE,
@@ -257,6 +268,17 @@ enum TableState {
     Body,
 }
 
+/// A data fence being read: its dialect, what to fall back to, and its body.
+struct DataFence {
+    fence: TabularFence,
+    /// The language as authored, for the fallback code block's class.
+    lang: String,
+    /// `data-mbr-line`, captured when the block opened (the line belongs to
+    /// the `CodeBlock` start event, which is behind the writer by the end).
+    line: Option<u32>,
+    body: String,
+}
+
 struct HtmlWriter<'a, I, W> {
     /// Iterator supplying events.
     iter: I,
@@ -272,6 +294,10 @@ struct HtmlWriter<'a, I, W> {
 
     // MBR EXTENSION: Mermaid support - tracks the closing tag for code blocks
     codeblock_state: Option<CowStr<'a>>,
+
+    // MBR EXTENSION: data fences - the open csv/tsv/psv/ssv block, whose text
+    // is buffered here and written as a table at its end.
+    data_fence: Option<DataFence>,
 
     table_state: TableState,
     table_alignments: Vec<Alignment>,
@@ -518,7 +544,7 @@ fn push_task_time(html: &mut String, class: &str, value: DateTime, has_time: boo
 /// Opens the horizontal scroll container every markdown table is wrapped in
 /// (closed after `</table>`). `theme.css` styles `.mbr-table-scroll`; a
 /// repository's own theme can use the same hook.
-const TABLE_SCROLL_OPEN: &str = "<div class=\"mbr-table-scroll\">";
+pub(crate) const TABLE_SCROLL_OPEN: &str = "<div class=\"mbr-table-scroll\">";
 
 // ============================================================================
 // MBR EXTENSION: Destination scheme filtering
@@ -610,6 +636,7 @@ where
             end_newline: true,
             in_non_writing_block: false,
             codeblock_state: None,
+            data_fence: None,
             table_state: TableState::Head,
             table_alignments: vec![],
             table_cell_index: 0,
@@ -654,11 +681,23 @@ where
     /// event in hand sits at `event_index - 1`. That off-by-one is hidden here
     /// rather than repeated at each of the eight call sites.
     fn write_block_line(&mut self) -> Result<(), W::Error> {
-        let index = match self.event_index.checked_sub(1) {
-            Some(index) => index,
-            // Unreachable: a tag is only written for an event already pulled.
-            None => return Ok(()),
-        };
+        match self.block_line_here() {
+            Some(line) => self.write_line_attr(line),
+            None => Ok(()),
+        }
+    }
+
+    fn write_line_attr(&mut self, line: u32) -> Result<(), W::Error> {
+        self.write(" data-mbr-line=\"")?;
+        write!(&mut self.writer, "{}", line)?;
+        self.write("\"")
+    }
+
+    /// The table's line for the event currently being rendered, advancing the
+    /// cursor past everything before it (see [`Self::write_block_line`]).
+    fn block_line_here(&mut self) -> Option<u32> {
+        // `None` is unreachable: a tag is only written for an event already pulled.
+        let index = self.event_index.checked_sub(1)?;
         // Advance the cursor past everything the writer has already gone by.
         while self
             .config
@@ -668,21 +707,11 @@ where
         {
             self.block_line_next += 1;
         }
-        // Copied out before `self.write`, which borrows `self` mutably.
-        let line = self
-            .config
+        self.config
             .block_lines
             .get(self.block_line_next)
             .filter(|entry| entry.at as usize == index)
-            .map(|entry| entry.line);
-        match line {
-            Some(line) => {
-                self.write(" data-mbr-line=\"")?;
-                write!(&mut self.writer, "{}", line)?;
-                self.write("\"")
-            }
-            None => Ok(()),
-        }
+            .map(|entry| entry.line)
     }
 
     /// Writes a new line.
@@ -721,7 +750,11 @@ where
     /// mermaid `<pre>`, or display-math `<div>`) and its `<code>`, setting
     /// `codeblock_state` to the closing markup when it is not
     /// `</code></pre>`.
-    fn write_fenced_open(&mut self, lang: &str) -> Result<(), W::Error> {
+    ///
+    /// A data fence (`csv`, …; [`crate::tabular`]) writes nothing here: its
+    /// text is buffered and the table written at the block's end
+    /// ([`Self::write_data_fence`]).
+    fn write_fenced_open(&mut self, lang: &str, info: &str) -> Result<(), W::Error> {
         if lang.is_empty() {
             self.write_pre_open()?;
             self.write("<code>")
@@ -737,6 +770,26 @@ where
             self.write("><code class=\"language-")?;
             escape_html(&mut self.writer, lang)?;
             self.write("\">")
+        // MBR EXTENSION: data fences. Only the writer changes: the event
+        // stream still holds a `CodeBlock`, so source lines, the task scanner
+        // and the editor outline see an ordinary fence.
+        } else if self.config.enable_data_fences
+            && let Some(fence) = TabularFence::from_info(info)
+        {
+            let line = if self.emit_block_lines {
+                self.block_line_here()
+            } else {
+                None
+            };
+            // Nothing to close but a collapsed fence's `</details>`.
+            self.codeblock_state = Some("".into());
+            self.data_fence = Some(DataFence {
+                fence,
+                lang: lang.to_owned(),
+                line,
+                body: String::new(),
+            });
+            Ok(())
         // MBR EXTENSION: Mermaid diagram support
         } else if self.config.enable_mermaid && lang == "mermaid" {
             self.codeblock_state = Some("</pre>".into());
@@ -764,6 +817,29 @@ where
             self.write("<code class=\"language-")?;
             escape_html(&mut self.writer, lang)?;
             self.write("\">")
+        }
+    }
+
+    /// Writes a data fence's table, or, when its body is not one (empty, or
+    /// refused by the reader), the code block it would otherwise have been.
+    fn write_data_fence(&mut self, data: DataFence) -> Result<(), W::Error> {
+        match tabular::analyze(&data.body, data.fence) {
+            Some(layout) => {
+                tabular::write_table(&mut self.writer, &data.body, data.fence, &layout, data.line)?;
+                self.end_newline = false;
+                Ok(())
+            }
+            None => {
+                self.write("<pre")?;
+                if let Some(line) = data.line {
+                    self.write_line_attr(line)?;
+                }
+                self.write("><code class=\"language-")?;
+                escape_html(&mut self.writer, &data.lang)?;
+                self.write("\">")?;
+                escape_html_body_text(&mut self.writer, &data.body)?;
+                self.write("</code></pre>")
+            }
         }
     }
 
@@ -834,7 +910,9 @@ where
                     self.end_tag(tag)?;
                 }
                 Text(text) => {
-                    if !self.in_non_writing_block {
+                    if let Some(data) = self.data_fence.as_mut() {
+                        data.body.push_str(&text);
+                    } else if !self.in_non_writing_block {
                         escape_html_body_text(&mut self.writer, &text)?;
                         self.end_newline = text.ends_with('\n');
                     }
@@ -1093,7 +1171,7 @@ where
                             escape_html_body_text(&mut self.writer, summary)?;
                             self.write("</summary>")?;
                         }
-                        self.write_fenced_open(lang)?;
+                        self.write_fenced_open(lang, &info)?;
                         if collapsed.is_some() {
                             let closing = self
                                 .codeblock_state
@@ -1293,6 +1371,9 @@ where
                 self.write("</blockquote>\n")?;
             }
             TagEnd::CodeBlock => {
+                if let Some(data) = self.data_fence.take() {
+                    self.write_data_fence(data)?;
+                }
                 match self.codeblock_state.take() {
                     Some(closing) => self.write(closing.as_ref())?,
                     None => self.write("</code></pre>")?,
@@ -1769,6 +1850,7 @@ mod tests {
             enable_sections: false,
             enable_mermaid: false,
             enable_math_fences: false,
+            enable_data_fences: false,
             section_attrs: HashMap::new(),
             block_lines: Vec::new(),
             fences: FenceRules::NONE,
@@ -1840,6 +1922,7 @@ mod tests {
             enable_sections: false,
             enable_mermaid: false,
             enable_math_fences: false,
+            enable_data_fences: false,
             section_attrs: HashMap::new(),
             block_lines: Vec::new(),
             fences: FenceRules::NONE,
@@ -1863,6 +1946,7 @@ mod tests {
             enable_sections: false,
             enable_mermaid: true,
             enable_math_fences: true,
+            enable_data_fences: true,
             section_attrs: HashMap::new(),
             block_lines: Vec::new(),
             fences: FenceRules::NONE,
@@ -2505,6 +2589,7 @@ mod tests {
             enable_sections: false,
             enable_mermaid: true,
             enable_math_fences: true,
+            enable_data_fences: true,
             section_attrs: HashMap::new(),
             block_lines,
             fences: FenceRules::NONE,
@@ -2856,6 +2941,161 @@ mod tests {
         });
         assert!(
             html.contains(r#"<pre data-mbr-line="1"><code class="language-rust">"#),
+            "{html}"
+        );
+    }
+
+    // ---- data fences (crate::tabular) ---------------------------------------
+
+    #[test]
+    fn data_fences_render_as_tables() {
+        let html = render_mbr("```csv\nname,qty\npen,3\n```\n\nafter\n");
+        assert!(
+            html.contains(
+                "<div class=\"mbr-table-scroll\"><table class=\"mbr-data-table\">\n\
+                 <thead><tr><th>name</th><th class=\"mbr-num\">qty</th></tr></thead>\n\
+                 <tbody>\n<tr><td>pen</td><td class=\"mbr-num\">3</td></tr>\n\
+                 </tbody></table></div>\n<p>after</p>"
+            ),
+            "{html}"
+        );
+        assert!(!html.contains("<pre"), "{html}");
+        assert!(!html.contains("<code"), "hljs has nothing to find: {html}");
+        for (lang, body) in [("TSV", "a\tb"), ("psv", "a|b"), ("ssv", "a;b")] {
+            let html = render_mbr(&format!("```{lang}\n{body}\n```\n"));
+            assert!(html.contains("<th>a</th><th>b</th>"), "{lang}: {html}");
+        }
+    }
+
+    #[test]
+    fn data_fence_header_false_and_escaping() {
+        let html = render_mbr("```csv header=false\n<b>,a&b\n```\n");
+        assert!(!html.contains("<thead>"), "{html}");
+        assert!(
+            html.contains("<td>&lt;b&gt;</td><td>a&amp;b</td>"),
+            "{html}"
+        );
+    }
+
+    #[test]
+    fn empty_data_fence_falls_back_to_a_code_block() {
+        let html = render_mbr("```csv\n```\n");
+        assert!(
+            html.contains("<pre><code class=\"language-csv\"></code></pre>\n"),
+            "{html}"
+        );
+        let html = render_mbr("```CSV\n\n\n```\n");
+        assert!(
+            html.contains("<pre><code class=\"language-CSV\">\n\n</code></pre>\n"),
+            "{html}"
+        );
+    }
+
+    #[test]
+    fn data_fences_disabled_stay_code_blocks() {
+        let config = HtmlConfig {
+            enable_data_fences: false,
+            ..HtmlConfig::mbr_defaults()
+        };
+        let html = render_with_config("```csv\na,b\n```\n", config);
+        assert!(
+            html.contains("<pre><code class=\"language-csv\">a,b\n</code></pre>"),
+            "{html}"
+        );
+        // The default config (every extension off) agrees.
+        let html = render_with_config("```csv\na,b\n```\n", HtmlConfig::default());
+        assert!(!html.contains("mbr-data-table"), "{html}");
+    }
+
+    #[test]
+    fn a_claimed_data_language_stays_claimed() {
+        let html = render_with_config("```csv\na,b\n```\n", fence_config(&["csv"], None));
+        assert!(
+            html.contains(
+                "<pre data-mbr-claimed=\"csv\"><code class=\"language-csv\">a,b\n</code></pre>"
+            ),
+            "{html}"
+        );
+    }
+
+    #[test]
+    fn a_collapsed_data_fence_wraps_the_table() {
+        let config = HtmlConfig {
+            fences: FenceRules::new(
+                &[],
+                &[crate::fences::CollapsedFence {
+                    language: "csv".to_string(),
+                    note_types: vec![],
+                    summary: Some("Data".to_string()),
+                }],
+            ),
+            ..HtmlConfig::mbr_defaults()
+        };
+        let html = render_with_config("```csv\na\n1\n```\n\nafter\n", config.clone());
+        assert!(
+            html.contains(
+                "<details class=\"mbr-fence-collapsed\"><summary>Data</summary><div class=\"mbr-table-scroll\"><table class=\"mbr-data-table\">"
+            ),
+            "{html}"
+        );
+        assert!(
+            html.contains("</tbody></table></div></details>\n<p>after</p>"),
+            "{html}"
+        );
+        // The fallback closes inside the details too.
+        let html = render_with_config("```csv\n```\n", config);
+        assert!(
+            html.contains(
+                "<summary>Data</summary><pre><code class=\"language-csv\"></code></pre></details>\n"
+            ),
+            "{html}"
+        );
+    }
+
+    #[test]
+    fn data_fence_table_carries_block_line() {
+        let html = render_markdown_with_block_lines("```csv\na\n1\n```\n", |e| {
+            matches!(e, Start(Tag::CodeBlock(_)))
+        });
+        assert!(
+            html.contains(r#"<table class="mbr-data-table" data-mbr-line="1">"#),
+            "{html}"
+        );
+        let html = render_markdown_with_block_lines("```csv\n```\n", |e| {
+            matches!(e, Start(Tag::CodeBlock(_)))
+        });
+        assert!(
+            html.contains(r#"<pre data-mbr-line="1"><code class="language-csv">"#),
+            "the fallback keeps the line: {html}"
+        );
+    }
+
+    /// The block's text events are buffered, not written, but every one is
+    /// still pulled through `next_event`: the lines of what follows (an image's
+    /// alt text eaten by `raw_text`, then a paragraph) stay right.
+    #[test]
+    fn block_line_index_survives_a_data_fence_and_an_image() {
+        let markdown = "```csv\na,b\n1,2\n3,4\n```\n\n![alt *x*](i.png)\n\nAfter.\n";
+        let events: Vec<Event<'static>> = Parser::new_ext(markdown, Options::all())
+            .map(|e| owned_event(&e))
+            .collect();
+        let pick = |want: fn(&Event<'_>) -> bool| {
+            events
+                .iter()
+                .enumerate()
+                .filter(|(_, e)| want(e))
+                .map(|(i, _)| i as u32)
+                .collect::<Vec<_>>()
+        };
+        let fence = pick(|e| matches!(e, Start(Tag::CodeBlock(_))));
+        let paragraphs = pick(|e| matches!(e, Start(Tag::Paragraph)));
+        assert_eq!((fence.len(), paragraphs.len()), (1, 2), "{events:?}");
+        let pairs = [(fence[0], 1), (paragraphs[0], 7), (paragraphs[1], 9)];
+        let html = render_with_block_lines(events, &pairs);
+        assert!(html.contains(r#"data-mbr-line="1">"#), "{html}");
+        assert!(html.contains(r#"<p data-mbr-line="7"><img"#), "{html}");
+        assert!(
+            html.contains(r#"<p data-mbr-line="9">After.</p>"#),
             "{html}"
         );
     }
