@@ -20,6 +20,7 @@ interface WindowWithHljs extends Window {
   hljs?: {
     highlightAll: () => void
     configure?: (options: { cssSelector?: string }) => void
+    getLanguage?: (name: string) => unknown
   }
 }
 
@@ -39,15 +40,17 @@ export function highlightableCodeBlocks(root: ParentNode): Element[] {
   )
 }
 
-/** Languages embedded locally (matches embedded_hljs.rs) */
-const LOCAL_LANGUAGES = new Set([
+/** Languages embedded locally (matches embedded_hljs.rs `HLJS_LANGUAGES`) */
+export const LOCAL_LANGUAGES: ReadonlySet<string> = new Set([
   'bash',
+  'beancount',
   'css',
   'dockerfile',
   'go',
   'java',
   'javascript',
   'json',
+  'ledger',
   'markdown',
   'nix',
   'python',
@@ -59,6 +62,88 @@ const LOCAL_LANGUAGES = new Set([
   'xml',
   'yaml',
 ])
+
+/**
+ * Fence names that an embedded language module registers as an alias, mapped
+ * to that module. The class name otherwise names the file to load, so
+ * without this ```` ```js ```` would ask the CDN for `js.min.js` and
+ * ```` ```hledger ```` for `hledger.min.js`, neither of which exists.
+ *
+ * Only aliases the module itself declares (highlight.js 11.12.0's `aliases`
+ * for the vendored grammars, ours for `ledger`/`beancount`), so the class
+ * resolves once the module has loaded; `mbr-hljs.test.ts` holds every entry
+ * to that by loading the real files. Names a fence can only spell with
+ * non-word characters (`c++`, `c#`) never reach here: `_extractLanguages`
+ * takes `\w+`.
+ */
+export const LOCAL_LANGUAGE_ALIASES: ReadonlyMap<string, string> = new Map([
+  ['sh', 'bash'],
+  ['zsh', 'bash'],
+  ['bean', 'beancount'],
+  ['docker', 'dockerfile'],
+  ['golang', 'go'],
+  ['jsp', 'java'],
+  ['js', 'javascript'],
+  ['jsx', 'javascript'],
+  ['mjs', 'javascript'],
+  ['cjs', 'javascript'],
+  ['jsonc', 'json'],
+  ['json5', 'json'],
+  ['hledger', 'ledger'],
+  ['journal', 'ledger'],
+  ['ldg', 'ledger'],
+  ['md', 'markdown'],
+  ['mkdown', 'markdown'],
+  ['mkd', 'markdown'],
+  ['nixos', 'nix'],
+  ['py', 'python'],
+  ['gyp', 'python'],
+  ['ipython', 'python'],
+  ['rb', 'ruby'],
+  ['gemspec', 'ruby'],
+  ['podspec', 'ruby'],
+  ['thor', 'ruby'],
+  ['irb', 'ruby'],
+  ['rs', 'rust'],
+  ['ts', 'typescript'],
+  ['tsx', 'typescript'],
+  ['mts', 'typescript'],
+  ['cts', 'typescript'],
+  ['html', 'xml'],
+  ['xhtml', 'xml'],
+  ['rss', 'xml'],
+  ['atom', 'xml'],
+  ['xjb', 'xml'],
+  ['xsd', 'xml'],
+  ['xsl', 'xml'],
+  ['plist', 'xml'],
+  ['wsf', 'xml'],
+  ['svg', 'xml'],
+  ['yml', 'yaml'],
+])
+
+/**
+ * The language module a `language-X` class needs, lower case (`hledger` →
+ * `ledger`, `JS` → `javascript`, `Haskell` → `haskell`).
+ */
+export function languageModuleFor(language: string): string {
+  const lower = language.toLowerCase()
+  return LOCAL_LANGUAGE_ALIASES.get(lower) ?? lower
+}
+
+/**
+ * The module files a page's fence names need once the core has loaded:
+ * none for a name the core already knows (the vendored build bundles ~35
+ * common grammars with their aliases: `cs`, `kt`, `cpp`, `toml`, …), else
+ * the module `languageModuleFor` names, each once.
+ */
+export function modulesToLoad(names: Iterable<string>, known: (name: string) => boolean): Set<string> {
+  const modules = new Set<string>()
+  for (const name of names) {
+    if (!known(name)) modules.add(languageModuleFor(name))
+  }
+  return modules
+}
 
 /** HLJS version - must match embedded version in embedded_hljs.rs */
 const HLJS_VERSION = '11.12.0'
@@ -118,7 +203,9 @@ export class MbrHljsElement extends LitElement {
 
     // Step 2: NOW load language files (window.hljs is defined)
     // Language files call hljs.registerLanguage() on load, so core must be loaded first
-    const langLoads = [...languages].map((lang) =>
+    const hljsCore = (window as WindowWithHljs).hljs
+    const modules = [...modulesToLoad(languages, (name) => Boolean(hljsCore?.getLanguage?.(name)))]
+    const langLoads = modules.map((lang) =>
       LOCAL_LANGUAGES.has(lang)
         ? loadScript(`${assetBase}hljs.lang.${lang}.js`)
         : loadScript(`${CDN_BASE}/languages/${lang}.min.js`)
@@ -126,7 +213,7 @@ export class MbrHljsElement extends LitElement {
     const results = await Promise.allSettled(langLoads)
     for (const [i, result] of results.entries()) {
       if (result.status === 'rejected') {
-        const lang = [...languages][i]
+        const lang = modules[i]
         console.warn(`hljs: failed to load language "${lang}"`, result.reason)
       }
     }

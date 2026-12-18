@@ -1609,12 +1609,14 @@ fn build_inline_js(config: &QuickLookConfig, day: Option<&DayCalendar>) -> Strin
         // Language packs from embedded_hljs
         let lang_modules: &[&[u8]] = &[
             embedded_hljs::HLJS_LANG_BASH,
+            embedded_hljs::HLJS_LANG_BEANCOUNT,
             embedded_hljs::HLJS_LANG_CSS,
             embedded_hljs::HLJS_LANG_DOCKERFILE,
             embedded_hljs::HLJS_LANG_GO,
             embedded_hljs::HLJS_LANG_JAVA,
             embedded_hljs::HLJS_LANG_JAVASCRIPT,
             embedded_hljs::HLJS_LANG_JSON,
+            embedded_hljs::HLJS_LANG_LEDGER,
             embedded_hljs::HLJS_LANG_MARKDOWN,
             embedded_hljs::HLJS_LANG_NIX,
             embedded_hljs::HLJS_LANG_PYTHON,
@@ -1986,6 +1988,20 @@ mod tests {
         // Should include initialization code
         assert!(js.contains("DOMContentLoaded"));
         assert!(js.contains("hljs.highlightAll"));
+    }
+
+    #[test]
+    fn test_quicklook_js_inlines_every_embedded_language() {
+        // `preview_mode_for` may name any language `language_for_extension`
+        // returns, so every embedded grammar must be in the inlined script.
+        let js = build_inline_js(&QuickLookConfig::default(), None);
+        for language in embedded_hljs::HLJS_LANGUAGES {
+            assert!(
+                js.contains(&format!("registerLanguage(\"{language}\""))
+                    || js.contains(&format!("registerLanguage('{language}'")),
+                "{language} grammar is not inlined"
+            );
+        }
     }
 
     #[test]
@@ -2742,6 +2758,11 @@ mod tests {
             ("data.json", "json"),
             ("app.tsx", "typescript"),
             ("flake.nix", "nix"),
+            ("2026.journal", "ledger"),
+            ("books.ledger", "ledger"),
+            ("main.hledger", "ledger"),
+            ("main.beancount", "beancount"),
+            ("main.bean", "beancount"),
         ] {
             assert_eq!(
                 preview_mode_for(Path::new(name), &["md".to_string()]),

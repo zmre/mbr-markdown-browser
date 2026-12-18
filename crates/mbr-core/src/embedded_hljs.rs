@@ -34,6 +34,16 @@ pub const HLJS_LANG_TYPESCRIPT: &[u8] =
 pub const HLJS_LANG_XML: &[u8] = include_bytes!("../templates/hljs.lang.xml.11.12.0.js");
 pub const HLJS_LANG_YAML: &[u8] = include_bytes!("../templates/hljs.lang.yaml.11.12.0.js");
 
+// mbr's own grammars: highlight.js ships none for plain-text accounting. Their
+// file names carry no highlight.js version, so `scripts/update-assets.sh`
+// (which renames only the vendored `hljs.lang.<lang>.<version>.js` files)
+// leaves them alone.
+
+/// Ledger and hledger journals (aliases `hledger`, `journal`, `ldg`).
+pub const HLJS_LANG_LEDGER: &[u8] = include_bytes!("../templates/hljs.lang.ledger.js");
+/// Beancount ledgers (alias `bean`).
+pub const HLJS_LANG_BEANCOUNT: &[u8] = include_bytes!("../templates/hljs.lang.beancount.js");
+
 /// All highlight.js files as (url_path, bytes, mime_type) tuples.
 ///
 /// The url_path is the path without version numbers for cleaner URLs.
@@ -47,6 +57,11 @@ pub const HLJS_FILES: &[(&str, &[u8], &str)] = &[
     (
         "/hljs.lang.bash.js",
         HLJS_LANG_BASH,
+        "application/javascript",
+    ),
+    (
+        "/hljs.lang.beancount.js",
+        HLJS_LANG_BEANCOUNT,
         "application/javascript",
     ),
     ("/hljs.lang.css.js", HLJS_LANG_CSS, "application/javascript"),
@@ -69,6 +84,11 @@ pub const HLJS_FILES: &[(&str, &[u8], &str)] = &[
     (
         "/hljs.lang.json.js",
         HLJS_LANG_JSON,
+        "application/javascript",
+    ),
+    (
+        "/hljs.lang.ledger.js",
+        HLJS_LANG_LEDGER,
         "application/javascript",
     ),
     (
@@ -114,7 +134,7 @@ pub const HLJS_FILES: &[(&str, &[u8], &str)] = &[
 /// Maps a filename extension to the highlight.js language that should render
 /// it, or `None` when no *embedded* language module covers that extension.
 ///
-/// Deliberately closed over [`HLJS_LANGUAGES`]: the binary only ships those 17
+/// Deliberately closed over [`HLJS_LANGUAGES`]: the binary only ships those 19
 /// grammars, so returning any other name would emit a `language-*` class that
 /// highlight.js silently ignores. `test_every_mapped_language_is_embedded`
 /// keeps the two in sync.
@@ -126,12 +146,14 @@ pub fn language_for_extension(extension: &str) -> Option<&'static str> {
     let ext = extension.to_ascii_lowercase();
     Some(match ext.as_str() {
         "bash" | "sh" | "zsh" | "ksh" | "bashrc" | "zshrc" => "bash",
+        "beancount" | "bean" => "beancount",
         "css" => "css",
         "dockerfile" => "dockerfile",
         "go" => "go",
         "java" => "java",
         "js" | "mjs" | "cjs" | "jsx" => "javascript",
         "json" | "jsonc" | "json5" | "webmanifest" => "json",
+        "ledger" | "hledger" | "journal" | "ldg" => "ledger",
         "md" | "markdown" | "mdown" | "mkd" | "mkdn" => "markdown",
         "nix" => "nix",
         "py" | "pyi" | "pyw" => "python",
@@ -149,12 +171,14 @@ pub fn language_for_extension(extension: &str) -> Option<&'static str> {
 /// List of supported highlight.js languages.
 pub const HLJS_LANGUAGES: &[&str] = &[
     "bash",
+    "beancount",
     "css",
     "dockerfile",
     "go",
     "java",
     "javascript",
     "json",
+    "ledger",
     "markdown",
     "nix",
     "python",
@@ -184,8 +208,8 @@ mod tests {
 
     #[test]
     fn test_hljs_file_count() {
-        // 1 CSS + 1 core JS + 17 language modules = 19 total
-        assert_eq!(HLJS_FILES.len(), 19);
+        // 1 CSS + 1 core JS + 17 vendored + 2 mbr-authored language modules = 21 total
+        assert_eq!(HLJS_FILES.len(), 21);
     }
 
     #[test]
@@ -220,12 +244,18 @@ mod tests {
         // no-op in the browser, so every mapping must name an embedded module.
         let mapped = [
             "sh",
+            "beancount",
+            "bean",
             "css",
             "dockerfile",
             "go",
             "java",
             "jsx",
             "json",
+            "ledger",
+            "hledger",
+            "journal",
+            "ldg",
             "md",
             "nix",
             "py",
@@ -251,6 +281,34 @@ mod tests {
     fn test_language_for_extension_is_case_insensitive() {
         assert_eq!(language_for_extension("RS"), Some("rust"));
         assert_eq!(language_for_extension("Json"), Some("json"));
+        assert_eq!(language_for_extension("Beancount"), Some("beancount"));
+        assert_eq!(language_for_extension("JOURNAL"), Some("ledger"));
+    }
+
+    #[test]
+    fn test_plain_text_accounting_extensions() {
+        for ext in ["ledger", "hledger", "journal", "ldg"] {
+            assert_eq!(language_for_extension(ext), Some("ledger"), "{ext}");
+        }
+        for ext in ["beancount", "bean"] {
+            assert_eq!(language_for_extension(ext), Some("beancount"), "{ext}");
+        }
+    }
+
+    #[test]
+    fn test_mbr_authored_grammars_register_their_language() {
+        // The two grammars are mbr's own source, not vendored output: each
+        // must register under the name its route and `HLJS_LANGUAGES` use.
+        for (bytes, name) in [
+            (HLJS_LANG_LEDGER, "ledger"),
+            (HLJS_LANG_BEANCOUNT, "beancount"),
+        ] {
+            let source = std::str::from_utf8(bytes).expect("grammar is UTF-8");
+            assert!(
+                source.contains(&format!("hljs.registerLanguage('{name}'")),
+                "{name} grammar does not register itself as {name}"
+            );
+        }
     }
 
     #[test]

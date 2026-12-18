@@ -20,6 +20,11 @@ releases page.
 - **A global config file.** Settings in `~/.config/mbr/config.toml` (`%APPDATA%\mbr\config.toml` on Windows, `data\config.toml` beside a portable copy) apply to every repository, under each repository's own `.mbr/config.toml`. `MBR_GLOBAL_CONFIG` points at another file or turns it off, and `--no-global-config` ignores it for one run. See [Global Config File](reference/configuration.md#global-config-file). [#418](https://github.com/zmre/mbr-markdown-browser/pull/418)
 - **Optional check for a newer version.** The first time the GUI opens, mbr asks whether to check GitHub for a newer release at startup. With checking on, a dialog names the new version and offers **Open release page**, **Not now** and **Skip this version**; nothing is downloaded. **Check for Updates…** and **Check for Updates at Startup** are in the app menu (Help on Windows and Linux). `mbr -s` prints one line when a newer version is out, if you said yes. Nix installs never check, and `MBR_NO_UPDATE_CHECK=1` turns it off. See [Checking for updates](features/updates.md). [#418](https://github.com/zmre/mbr-markdown-browser/pull/418)
 - **A changelog.** This page. Each GitHub release now publishes its section here as the release notes. [#418](https://github.com/zmre/mbr-markdown-browser/pull/418)
+- **Highlighting for accounting journals.** Fenced ```` ```ledger ```` (also `hledger`, `journal`, `ldg`) and ```` ```beancount ```` (also `bean`) blocks are syntax highlighted: dates, payees, accounts, amounts, directives, comments and tags. The grammars are built in, so they work offline and in static builds. See [Plain-text accounting](markdown/code.md#plain-text-accounting). <!-- check: add the PR link -->
+
+### Fixed
+
+- A code fence named by a short alias (```` ```js ````, ```` ```yml ````, ```` ```html ````, ```` ```sh ````, …) no longer makes the page request a nonexistent grammar file from the CDN, which failed offline and logged a warning; the built-in grammar is used. Languages built into highlight.js are no longer downloaded again either. See [Code Blocks](markdown/code.md#supported-languages).
 
 ## 0.9.0
 
