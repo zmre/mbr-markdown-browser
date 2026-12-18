@@ -82,6 +82,32 @@ function readAsciiMath2Tex(): string {
 }
 
 /**
+ * The vendored highlight.js core (`hljs.<version>.js`, the version in the name
+ * so an `update-assets.sh --hljs` bump needs no change here).
+ */
+function readHljsCore(): string {
+  const dir = fileURLToPath(new URL('../crates/mbr-core/templates/', import.meta.url))
+  const file = readdirSync(dir).find((name) => /^hljs\.\d[^/]*\.js$/.test(name))
+  if (!file) throw new Error(`no hljs.<version>.js in ${dir}`)
+  return readFileSync(`${dir}${file}`, 'utf8')
+}
+
+/**
+ * Every embedded highlight.js language module, keyed by language:
+ * `hljs.lang.<lang>.<version>.js` (vendored) and `hljs.lang.<lang>.js`
+ * (mbr's own grammars).
+ */
+function readHljsLanguageModules(): Record<string, string> {
+  const dir = fileURLToPath(new URL('../crates/mbr-core/templates/', import.meta.url))
+  const modules: Record<string, string> = {}
+  for (const name of readdirSync(dir)) {
+    const match = /^hljs\.lang\.([a-z0-9-]+)\.(?:\d[^/]*\.)?js$/.exec(name)
+    if (match) modules[match[1]] = readFileSync(`${dir}${name}`, 'utf8')
+  }
+  return modules
+}
+
+/**
  * The Rust half of the PDF export contract (`src/pdf_export/mod.rs`), whose
  * string literals `export-ready.test.ts` pins against the page's constants, or
  * `null` if that module is missing (the test then fails, naming it).
@@ -110,6 +136,10 @@ export default defineConfig({
     // Nix test sandbox (flake.nix's source filter) has it too.
     __MBR_ASCIIMATH2TEX_JS__: JSON.stringify(readAsciiMath2Tex()),
     __MBR_PDF_EXPORT_RS__: JSON.stringify(readPdfExportRs()),
+    // highlight.js core plus every embedded language module (vendored and
+    // mbr's own), for hljs-accounting.test.ts and mbr-hljs.test.ts.
+    __MBR_HLJS_CORE_JS__: JSON.stringify(readHljsCore()),
+    __MBR_HLJS_LANGUAGE_MODULES__: JSON.stringify(readHljsLanguageModules()),
     __MBR_EDITOR_MATH_CASES__: JSON.stringify(readRepoFile('../tests/fixtures/editor-math-cases.json')),
   },
   test: {

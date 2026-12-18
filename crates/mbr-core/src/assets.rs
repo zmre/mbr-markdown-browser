@@ -200,6 +200,8 @@ pub const DEFAULT_FILES: &[(&str, &[u8], &str)] = &[
     ("/hljs.lang.sql.js", hljs::HLJS_LANG_SQL, JS),
     ("/hljs.lang.dockerfile.js", hljs::HLJS_LANG_DOCKERFILE, JS),
     ("/hljs.lang.markdown.js", hljs::HLJS_LANG_MARKDOWN, JS),
+    ("/hljs.lang.ledger.js", hljs::HLJS_LANG_LEDGER, JS),
+    ("/hljs.lang.beancount.js", hljs::HLJS_LANG_BEANCOUNT, JS),
     ("/mermaid.min.js", MERMAID_JS, JS),
     ("/asciimath2tex.min.js", ASCIIMATH2TEX_JS, JS),
     ("/reveal.js", REVEAL_JS, JS),
