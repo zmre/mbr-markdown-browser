@@ -40,7 +40,7 @@ The rustdoc of `mbr_core::site` has every detail.
 
 | Method | Returns |
 |--------|---------|
-| `Site::open(root, config)` | Scans `root` (it replaces `config.root_dir`) and builds the wikilink, tag and relationship indexes. `Config::read(root)` applies the repository's `.mbr/config.toml` and `MBR_*` |
+| `Site::open(root, config)` | Scans `root` (it replaces `config.root_dir`) and builds the wikilink, tag and relationship indexes. `Config::read(root)` applies the user's [global config file](configuration.md#global-config-file), the repository's `.mbr/config.toml` and `MBR_*`; `Config::read_without_global(root)` leaves out the global file |
 | `refresh(&[PathBuf])` | Applies changes to those files (repository-relative or absolute): re-read if they exist, dropped if not, every index updated incrementally |
 | `notes()` | Every note as a `NoteSummary` — `path` (repository-relative), `url`, `title`, `note_type` (`type`), `tags` — in path order |
 | `notes_of_type(ty)` | The notes whose `type` is `ty`, case-insensitive |

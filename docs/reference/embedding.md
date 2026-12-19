@@ -29,7 +29,9 @@ of yours (`/app`, `/api`):
 use mbr_core::Config;
 use mbr_server::server::{Server, ServerConfig};
 
-let config = Config::read(&root)?; // the repository's .mbr/config.toml + MBR_* env
+// The user's global config file, the repository's .mbr/config.toml, then
+// MBR_* env. Config::read_without_global leaves out the global file.
+let config = Config::read(&root)?;
 let server = Server::init(ServerConfig::from(&config))?;
 let app = axum::Router::new()
     .nest("/app", my_spa())
