@@ -1,6 +1,6 @@
 cask "mbr" do
-  version "0.9.0"
-  sha256 "8f0fa94e20700b762f6a293aa874de0f0ebbe237c52b8ecc61d5b08d435ab284"
+  version "0.10.0"
+  sha256 "bb16247b649cb7eb4062e6eaf43e3b8415b396c3bf97857d9dce192434f305d9"
 
   url "https://github.com/zmre/mbr-markdown-browser/releases/download/v#{version}/mbr-macos-arm64.dmg"
   name "MBR"
