@@ -176,6 +176,9 @@ pub struct HtmlConfig {
 pub struct GridSections {
     /// The `.mbr-grid` element's `style` value (escaped when written).
     pub container_style: String,
+    /// Whether the layout has a `grid-template-narrow`: the grid gets the
+    /// `mbr-grid-has-narrow` class, which keeps `theme.css` from stacking it.
+    pub has_narrow: bool,
     /// Which area each section takes ([`crate::grid::SectionAreas::area_for`]).
     pub areas: crate::grid::SectionAreas,
 }
@@ -888,7 +891,11 @@ where
             && let Some(grid) = &self.config.grid
         {
             let style = grid.container_style.clone();
-            self.write("<div class=\"mbr-grid-container\"><div class=\"mbr-grid\" style=\"")?;
+            self.write(if grid.has_narrow {
+                "<div class=\"mbr-grid-container\"><div class=\"mbr-grid mbr-grid-has-narrow\" style=\""
+            } else {
+                "<div class=\"mbr-grid-container\"><div class=\"mbr-grid\" style=\""
+            })?;
             escape_html(&mut self.writer, &style)?;
             self.write("\">\n")?;
         }

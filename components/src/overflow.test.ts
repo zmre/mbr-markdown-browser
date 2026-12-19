@@ -429,9 +429,21 @@ describe('theme.css: grid layout', () => {
     expect(declaration(unconditional('.mbr-grid > hr')!, 'display')).toBe('none')
   })
 
-  it('stacks in source order below the container width and on paper', () => {
-    const stacked = rulesFor('.mbr-grid').filter((r) => declaration(r, 'display') === 'block')
-    expect(stacked.map((r) => r.conditions)).toEqual([['@container mbr-grid (width < 40rem)'], ['@media print']])
+  it('switches to the narrow template below 62.5rem, falling back to the wide one', () => {
+    const narrow = rulesFor('.mbr-grid.mbr-grid-has-narrow')
+    expect(narrow.map((r) => r.conditions)).toEqual([['@container mbr-grid (width < 62.5rem)']])
+    expect(declaration(narrow[0]!, 'grid-template')).toBe(
+      'var(--mbr-grid-template-narrow, var(--mbr-grid-template))',
+    )
+  })
+
+  it('stacks in source order below the container width (without a narrow template) and on paper', () => {
+    const stacked = rulesFor('.mbr-grid:not(.mbr-grid-has-narrow)').filter((r) => declaration(r, 'display') === 'block')
+    expect(stacked.map((r) => r.conditions)).toEqual([['@container mbr-grid (width < 40rem)']])
+    // A grid with a narrow template keeps it all the way down: no unscoped
+    // stack except print.
+    const printed = rulesFor('.mbr-grid').filter((r) => declaration(r, 'display') === 'block')
+    expect(printed.map((r) => r.conditions)).toEqual([['@media print']])
     // Nothing reorders the sections in those layouts.
     for (const rule of rulesFor('.mbr-grid > section').filter((r) => r.conditions.length > 0)) {
       expect(declaration(rule, 'order')).toBeUndefined()

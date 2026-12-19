@@ -2503,11 +2503,14 @@ fn frontmatter_string<'y>(metadata: &'y Option<Yaml>, key: &str) -> Option<&'y s
     }
 }
 
-/// The note's grid layout ([`crate::grid`]) from its `grid-template` and
-/// `grid-gap` frontmatter, and the section attributes without the `area=`
-/// each section used to pick its area. Without a `grid-template` (or with
-/// one that is refused, logged at WARN naming `file`), the attributes are
-/// returned untouched and there is no grid.
+/// The note's grid layout ([`crate::grid`]) from its `grid-template`,
+/// `grid-gap` and `grid-template-narrow` frontmatter, and the section
+/// attributes without the `area=` each section used to pick its area. Without
+/// a `grid-template` (or with one that is refused, logged at WARN naming
+/// `file`), the attributes are returned untouched and there is no grid. A
+/// refused `grid-template-narrow` is dropped with a WARN (the wide grid still
+/// applies), and one whose area names differ from the wide template's is
+/// kept with a WARN.
 fn grid_sections(
     metadata: &Option<Yaml>,
     mut section_attrs: HashMap<usize, ParsedAttrs>,
@@ -2520,13 +2523,20 @@ fn grid_sections(
         return (section_attrs, None);
     };
     let gap = frontmatter_string(metadata, "grid-gap");
-    let layout = match crate::grid::GridLayout::new(template, gap) {
+    let mut layout = match crate::grid::GridLayout::new(template, gap) {
         Ok(layout) => layout,
         Err(error) => {
             tracing::warn!("{}: grid layout ignored: {error}", file.display());
             return (section_attrs, None);
         }
     };
+    if let Some(narrow) = frontmatter_string(metadata, "grid-template-narrow") {
+        if let Err(error) = layout.set_narrow(narrow) {
+            tracing::warn!("{}: narrow grid layout ignored: {error}", file.display());
+        } else if let Some(mismatch) = layout.narrow_area_mismatch() {
+            tracing::warn!("{}: {mismatch}", file.display());
+        }
+    }
     let explicit: HashMap<usize, String> = section_attrs
         .iter_mut()
         .filter_map(|(index, attrs)| {
@@ -2550,6 +2560,7 @@ fn grid_sections(
         .collect();
     let grid = crate::html::GridSections {
         container_style: layout.container_style(),
+        has_narrow: layout.has_narrow(),
         areas: layout.section_areas(&explicit),
     };
     (section_attrs, Some(grid))
@@ -7855,6 +7866,88 @@ https://gist.github.com/rpinna/b97f8505940f255e8ebbd9a17c76f3ea
         }
         // Without a grid an `area=` attribute is an ordinary attribute, as before.
         assert!(plain.contains("<section area=\"a\">"), "{plain}");
+    }
+
+    #[test]
+    fn a_narrow_template_adds_its_property_and_class() {
+        let (html, logs) = crate::test_support::capture_tracing(|| {
+            render_plain(
+                "---\ngrid-template: '\"a b\" / 1fr 1fr'\ngrid-template-narrow: '\"a\" \"b\"'\n\
+                 grid-gap: 1rem\n---\nOne\n\n---\n\nTwo\n",
+            )
+        });
+        assert!(
+            html.starts_with(
+                "<div class=\"mbr-grid-container\"><div class=\"mbr-grid mbr-grid-has-narrow\" \
+                 style=\"--mbr-grid-template: &quot;a b&quot; / 1fr 1fr; \
+                 --mbr-grid-template-narrow: &quot;a&quot; &quot;b&quot;; --mbr-grid-gap: 1rem\">\n\
+                 <section style=\"--mbr-grid-area: a\">\n"
+            ),
+            "{html}"
+        );
+        // Sections still take the wide template's areas.
+        assert!(
+            html.contains("<section style=\"--mbr-grid-area: b\">\n<p>Two</p>"),
+            "{html}"
+        );
+        assert!(!logs.contains("WARN"), "{logs}");
+    }
+
+    #[test]
+    fn without_a_narrow_template_the_grid_has_no_narrow_class() {
+        let html = render_plain("---\ngrid-template: '\"a b\"'\n---\nOne\n\n---\n\nTwo\n");
+        assert!(!html.contains("mbr-grid-has-narrow"), "{html}");
+        assert!(!html.contains("--mbr-grid-template-narrow"), "{html}");
+    }
+
+    #[test]
+    fn a_narrow_template_without_a_wide_one_is_ignored() {
+        let plain = render_plain("One\n\n---\n\nTwo\n");
+        let html =
+            render_plain("---\ngrid-template-narrow: '\"a\" \"b\"'\n---\nOne\n\n---\n\nTwo\n");
+        assert_eq!(html, plain);
+    }
+
+    #[test]
+    fn a_refused_narrow_template_keeps_the_wide_grid() {
+        let (html, logs) = crate::test_support::capture_tracing(|| {
+            render_plain(
+                "---\ngrid-template: '\"a b\"'\ngrid-template-narrow: '\"a\"; color: red'\n---\n\
+                 One\n\n---\n\nTwo\n",
+            )
+        });
+        assert!(
+            html.starts_with(
+                "<div class=\"mbr-grid-container\"><div class=\"mbr-grid\" \
+                 style=\"--mbr-grid-template: &quot;a b&quot;\">"
+            ),
+            "{html}"
+        );
+        assert!(!html.contains("color: red"), "{html}");
+        assert!(
+            logs.contains("WARN")
+                && logs.contains("note.md: narrow grid layout ignored: `grid-template-narrow` may not contain `;`"),
+            "{logs}"
+        );
+    }
+
+    #[test]
+    fn a_narrow_template_with_other_areas_is_kept_with_a_warning() {
+        let (html, logs) = crate::test_support::capture_tracing(|| {
+            render_plain(
+                "---\ngrid-template: '\"a b\" \"c c\"'\ngrid-template-narrow: '\"a\" \"b\"'\n---\n\
+                 One\n\n---\n\nTwo\n\n---\n\nThree\n",
+            )
+        });
+        assert!(html.contains("mbr-grid mbr-grid-has-narrow"), "{html}");
+        assert!(
+            logs.contains("WARN")
+                && logs.contains(
+                    "note.md: `grid-template-narrow` does not have the same areas as \
+                     `grid-template`; missing: c"
+                ),
+            "{logs}"
+        );
     }
 
     #[test]

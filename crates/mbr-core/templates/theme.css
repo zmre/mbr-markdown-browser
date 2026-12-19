@@ -4148,7 +4148,8 @@ details:is(.mbr-fence-collapsed, .mbr-region-collapsed)[open] > summary {
   margin-bottom: calc(var(--pico-spacing) * 0.5);
 }
 
-/* Grid layout from frontmatter (`grid-template`, `grid-gap`;
+/* Grid layout from frontmatter (`grid-template`, `grid-gap`,
+ * `grid-template-narrow`;
  * crates/mbr-core/src/grid.rs). The renderer wraps the sections in
  * `.mbr-grid-container > .mbr-grid` and writes the values as custom
  * properties: the template on the grid, each section's area on the section.
@@ -4179,13 +4180,23 @@ details:is(.mbr-fence-collapsed, .mbr-region-collapsed)[open] > summary {
   margin-bottom: 0;
 }
 
-/* Narrow: one column, sections in source order. */
+/* Medium: the note's `grid-template-narrow` when it has one (falling back to
+ * the wide template). Scoped to `.mbr-grid-has-narrow` so a grid without one
+ * never picks up a narrow template inherited from an enclosing grid. */
+@container mbr-grid (width < 62.5rem) {
+  .mbr-grid.mbr-grid-has-narrow {
+    grid-template: var(--mbr-grid-template-narrow, var(--mbr-grid-template));
+  }
+}
+
+/* Narrow: one column, sections in source order — unless the note gave a
+ * narrow template, which then holds all the way down. */
 @container mbr-grid (width < 40rem) {
-  .mbr-grid {
+  .mbr-grid:not(.mbr-grid-has-narrow) {
     display: block;
   }
 
-  .mbr-grid > section + section {
+  .mbr-grid:not(.mbr-grid-has-narrow) > section + section {
     margin-top: var(--pico-spacing);
   }
 }
