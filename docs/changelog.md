@@ -14,6 +14,10 @@ releases page.
 
 ## Unreleased
 
+### Changed
+
+- **An additional permission for app stores.** mbr stays GPL-3.0-or-later, and now adds a permission under the license's section 7: anyone, forks included, may distribute it through an app store whose terms the GPL alone wouldn't allow, as long as the source of each version they ship stays available under the GPL outside the store. Contributions come in under the same terms, with a `Signed-off-by:` line. The README's License section said MIT, left over from before the move to the GPL; it now says GPL-3.0-or-later. See [APP_STORE_PERMISSION.md](https://github.com/zmre/mbr-markdown-browser/blob/main/APP_STORE_PERMISSION.md) and [CONTRIBUTING.md](https://github.com/zmre/mbr-markdown-browser/blob/main/CONTRIBUTING.md).
+
 ## 0.10.0
 
 Released 2026-12-18.
