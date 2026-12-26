@@ -176,31 +176,18 @@ impl Site {
                     path.clone()
                 };
                 let key = self.key_for(&relative)?;
-                let (vault, vault_path) = self.repo.locate(&key)?;
-                let entry = vault.stat(&vault_path).ok().flatten();
-                // A folder is not a file change (its files are listed one by one).
-                if entry.as_ref().is_some_and(|e| !e.is_file()) {
-                    return None;
-                }
-                let exists = entry.is_some();
-                let known = self.repo.markdown_files.pin().contains_key(&key)
-                    || self.repo.other_files.pin().contains_key(&key);
-                let event = match (exists, known) {
-                    (true, true) => ChangeEventType::Modified,
-                    (true, false) => ChangeEventType::Created,
-                    (false, _) => ChangeEventType::Deleted,
-                };
                 Some(FileChangeEvent {
                     path: key.to_string_lossy().into_owned(),
                     relative_path: crate::url_path::path_to_url(&relative),
-                    event,
+                    event: ChangeEventType::Modified,
                 })
             })
             .collect();
+        let _guard = self.lock_indexes();
+        let events = self.repo.resolve_changes(&events);
         if events.is_empty() {
             return Ok(());
         }
-        let _guard = self.lock_indexes();
         backlinks::apply_file_changes(
             &self.repo,
             &self.inbound,
@@ -733,6 +720,24 @@ mod tests {
             ]
         );
         assert!(site.refresh(&[]).is_ok());
+    }
+
+    #[test]
+    fn refresh_drops_the_notes_of_a_folder_that_is_gone() {
+        let (dir, site) = fixture();
+        let root = dir.path().canonicalize().unwrap();
+        assert!(!site.notes_of_type("invoice").is_empty());
+
+        fs::rename(root.join("invoices"), root.join(".archive")).unwrap();
+        site.refresh(&[PathBuf::from("invoices")]).unwrap();
+
+        assert!(site.notes_of_type("invoice").is_empty());
+        let from: Vec<String> = site
+            .backlinks(Path::new("customers/Customer X.md"))
+            .into_iter()
+            .map(|l| l.from)
+            .collect();
+        assert_eq!(from, vec!["/people/Ann/"]);
     }
 
     #[test]

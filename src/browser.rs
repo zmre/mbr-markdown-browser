@@ -13,6 +13,9 @@ use crate::pdf_export::{
     self, EditorState, ExportEvent, ExportSession, ExportSink, OutputTarget, PdfFlags, PdfOptions,
     PendingOutput, parse_editor_state,
 };
+use crate::report_update::flow::{Action, TOAST_MS};
+use crate::report_update::request::parse_request;
+use crate::report_update::window::{PressEvent, ReportUpdater};
 use muda::{
     AboutMetadata, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu,
     accelerator::{Accelerator, Code, Modifiers},
@@ -225,7 +228,7 @@ pub fn show_startup_error_dialog(description: &str) {
     error_dialog("mbr could not start", description);
 }
 
-fn error_dialog(title: &str, description: &str) {
+pub(crate) fn error_dialog(title: &str, description: &str) {
     rfd::MessageDialog::new()
         .set_level(rfd::MessageLevel::Error)
         .set_title(title)
@@ -268,6 +271,17 @@ enum UserEvent {
     /// *current* server's repository in the event loop, the only place that
     /// knows which one that is.
     Reveal(crate::vault::VaultPath),
+    /// A report's "Update charts and tables" button: update this note of the
+    /// open repository. Validated by
+    /// [`crate::report_update::request::parse_request`]. `sender` is the page
+    /// that asked, checked again when the event is handled: another folder may
+    /// have opened since, and the path was not about that one.
+    UpdateReport {
+        path: crate::vault::VaultPath,
+        sender: String,
+    },
+    /// News from the update asked for by [`UserEvent::UpdateReport`].
+    ReportPress(PressEvent),
     /// File → Save as PDF… ([`Shortcut::SaveAsPdf`]): ask where, then export.
     SavePdf,
     /// The Save as PDF dialog closed: export `url` to `path` with `pdf`, or
@@ -284,8 +298,7 @@ enum UserEvent {
     /// The page's in-browser editor opened or closed (`mbr:editor-state:*`).
     EditorState(EditorState),
     /// The visible page finished loading (its URL): the first one starts the
-    /// update check's startup flow.
-    #[cfg(feature = "update-check")]
+    /// update check's startup flow, and a report just updated says so.
     PageLoaded(String),
     /// News from the update check's background flow.
     #[cfg(feature = "update-check")]
@@ -924,10 +937,12 @@ async fn start_server_for(path: PathBuf) -> Result<StartedServer, BrowserError> 
     // to open the folder at all.
     let relative_path = pathdiff::diff_paths(&absolute_path, &config.root_dir).unwrap_or_default();
 
-    let server = LiveServer::init(config.clone(), true, read_config).map_err(|e| {
-        tracing::error!("Server init failed: {e}");
-        BrowserError::ServerStartFailed
-    })?;
+    let customize = crate::report_update::window::server_customizer(&config.root_dir);
+    let server =
+        LiveServer::init_with(config.clone(), true, read_config, customize).map_err(|e| {
+            tracing::error!("Server init failed: {e}");
+            BrowserError::ServerStartFailed
+        })?;
     let (ready_tx, ready_rx) = tokio::sync::oneshot::channel::<u16>();
     let serving = Arc::clone(&server);
     let handle = tokio::spawn(async move {
@@ -984,6 +999,22 @@ fn reload_page(webview: &wry::WebView, fallback: &str) {
         .unwrap_or_else(|| fallback.to_owned());
     if let Err(e) = webview.load_url(&url) {
         tracing::warn!("Could not reload {url}: {e}");
+    }
+}
+
+/// Carries out what a report update asks of the page on screen.
+fn perform_report_actions(webview: &wry::WebView, actions: impl IntoIterator<Item = Action>) {
+    for action in actions {
+        let done = match action {
+            // Not `reload_page`: loading a URL with a fragment again may only
+            // scroll.
+            Action::Reload => webview.reload(),
+            Action::Finish => webview.evaluate_script(crate::report_update::FINISH_SCRIPT),
+            Action::Toast(text) => webview.evaluate_script(&toast_script(text, TOAST_MS)),
+        };
+        if let Err(e) = done {
+            tracing::warn!("Could not show the result of a report update: {e}");
+        }
     }
 }
 
@@ -1503,6 +1534,7 @@ pub fn launch_browser(launch: InitialLaunch) -> Result<(), BrowserError> {
         // policy instead of trusting it.
         .with_ipc_handler(move |request| {
             let origin = ipc_origin.read().clone();
+            let sender = request.uri().to_string();
             if let Some(url) = parse_ipc_open_request(&origin, request.body()) {
                 open_with_system_handler(url);
             } else if let Some(outside) = parse_ipc_open_outside_request(
@@ -1514,6 +1546,11 @@ pub fn launch_browser(launch: InitialLaunch) -> Result<(), BrowserError> {
                 spawn_outside_open_picker(ipc_proxy.clone(), outside);
             } else if let Some(path) = parse_ipc_reveal_request(gui_active(), request.body()) {
                 let _ = ipc_proxy.send_event(UserEvent::Reveal(path));
+            } else if let Some(path) = parse_request(gui_active(), &origin, &sender, request.body())
+            {
+                // Only asks: nothing runs until the reader allows it in a
+                // system dialog (see `report_update`).
+                let _ = ipc_proxy.send_event(UserEvent::UpdateReport { path, sender });
             } else if let Some(state) = parse_editor_state(request.body()) {
                 // Page-controlled, but all it can do is grey out one menu item.
                 let _ = ipc_proxy.send_event(UserEvent::EditorState(state));
@@ -1527,13 +1564,8 @@ pub fn launch_browser(launch: InitialLaunch) -> Result<(), BrowserError> {
             wry::PageLoadEvent::Started => {
                 let _ = load_proxy.send_event(UserEvent::PageLoading);
             }
-            #[cfg(feature = "update-check")]
             wry::PageLoadEvent::Finished => {
                 let _ = load_proxy.send_event(UserEvent::PageLoaded(url));
-            }
-            #[cfg(not(feature = "update-check"))]
-            wry::PageLoadEvent::Finished => {
-                let _ = url;
             }
         })
         .with_document_title_changed_handler(move |title| {
@@ -1608,6 +1640,18 @@ pub fn launch_browser(launch: InitialLaunch) -> Result<(), BrowserError> {
         let _ = export_proxy.lock().send_event(UserEvent::Export(event));
     });
 
+    // "Update charts and tables" on a report: one press at a time, its dialog
+    // and the tool on a thread of its own.
+    let mut report_updater = {
+        let press_proxy = parking_lot::Mutex::new(event_loop.create_proxy());
+        ReportUpdater::new(
+            Arc::new(move |event| {
+                let _ = press_proxy.lock().send_event(UserEvent::ReportPress(event));
+            }),
+            tokio_runtime.clone(),
+        )
+    };
+
     // The update check: dialogs and requests on threads of their own, news
     // back through the event loop.
     #[cfg(feature = "update-check")]
@@ -1639,8 +1683,11 @@ pub fn launch_browser(launch: InitialLaunch) -> Result<(), BrowserError> {
                     perform_shortcut(shortcut, &webview, &event_proxy, control_flow);
                 }
             }
-            #[cfg(feature = "update-check")]
-            Event::UserEvent(UserEvent::PageLoaded(url)) => update_ui.page_loaded(&url),
+            Event::UserEvent(UserEvent::PageLoaded(url)) => {
+                #[cfg(feature = "update-check")]
+                update_ui.page_loaded(&url);
+                perform_report_actions(&webview, report_updater.page_loaded(&url));
+            }
             #[cfg(feature = "update-check")]
             Event::UserEvent(UserEvent::Update(update_event)) => update_ui.handle(update_event),
             Event::UserEvent(UserEvent::PathSelected(new_path)) => {
@@ -1704,6 +1751,11 @@ pub fn launch_browser(launch: InitialLaunch) -> Result<(), BrowserError> {
                     tokio_runtime.spawn(async move {
                         let outcome = server.reload().await;
                         tracing::debug!("Configuration reload: {outcome:?}");
+                        let reloaded = Arc::clone(&server);
+                        let _ = tokio::task::spawn_blocking(move || {
+                            crate::report_update::window::look_again(&reloaded);
+                        })
+                        .await;
                         let _ = proxy.send_event(UserEvent::ReloadPage);
                     });
                 }
@@ -1711,6 +1763,20 @@ pub fn launch_browser(launch: InitialLaunch) -> Result<(), BrowserError> {
             },
             Event::UserEvent(UserEvent::ReloadPage) => reload_page(&webview, &current_url),
             Event::UserEvent(UserEvent::Reveal(path)) => reveal_note(live_server.as_deref(), &path),
+            Event::UserEvent(UserEvent::UpdateReport { path, sender }) => {
+                if let Some(server) = &live_server
+                    && site_origin.read().is_own_page(&sender)
+                {
+                    let url = webview.url().unwrap_or_default();
+                    perform_report_actions(&webview, report_updater.press(server, path, &url));
+                }
+            }
+            Event::UserEvent(UserEvent::ReportPress(press)) => {
+                let url = webview.url().unwrap_or_default();
+                let actions =
+                    report_updater.handle(press, live_server.as_ref(), &url, editor_open);
+                perform_report_actions(&webview, actions);
+            }
             Event::UserEvent(UserEvent::PageLoading) => {
                 editor_open = false;
                 save_pdf_item.set_enabled(pdf_export::BACKEND_AVAILABLE);

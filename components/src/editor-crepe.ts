@@ -42,6 +42,7 @@ import { createMediaEditPlugin, detectEditTarget } from './editor-media-edit.js'
 import { noteDir } from './editor-upload.js';
 import { mediaProxyURL } from './editor-media-proxy.js';
 import { formatLineRanges, type LineRange } from './editor-minimal-diff.js';
+import { alertDialog, confirmDialog } from './dialog.js';
 import { NOTE_DOWNLOADING_MESSAGE } from './stale-note.js';
 import {
   ICON_SM,
@@ -1033,17 +1034,22 @@ export async function openEditor(opts: OpenEditorOptions): Promise<void> {
     sessionToken = tokenInput.value.trim();
     opts.onToken?.(sessionToken);
     const content = currentContent();
+    // Busy from here on, the question below included: neither Save nor Cmd/Ctrl+S
+    // may start a second save while it is open.
+    saveBtn.setAttribute('aria-busy', 'true');
     if (wholeBody && saver && saver.rewritten.onSave.length + saver.rewritten.ifEdited.length > 0) {
       const lines = formatLineRanges([...saver.rewritten.onSave, ...saver.rewritten.ifEdited], opened.bodyLineOffset);
-      const proceed = window.confirm(
-        `This save rewrites the whole note in the editor's markdown, which also changes lines you did not edit: ${lines}. Save anyway?`,
-      );
+      const proceed = await confirmDialog({
+        title: 'Save the whole note?',
+        message: `This save rewrites the whole note in the editor's markdown, which also changes lines you did not edit: ${lines}.`,
+        confirmLabel: 'Save anyway',
+      });
       if (!proceed) {
+        saveBtn.removeAttribute('aria-busy');
         setStatus('Not saved.');
         return false;
       }
     }
-    saveBtn.setAttribute('aria-busy', 'true');
     setStatus('Saving…');
     try {
       const resp = await fetch(opts.saveUrl, {
@@ -1328,8 +1334,8 @@ export interface CreateNoteOptions {
  * "New note" without an open editor: pick a path, create the file, and open
  * it with {@link EDIT_ON_ARRIVAL_HASH} so the editor comes up on arrival.
  *
- * There is no editor footer to type a token into here, so a refusal is an
- * `alert` (native in the iOS app). On a token-protected server the token the
+ * There is no editor footer to type a token into here, so a refusal is a
+ * dialog. On a token-protected server the token the
  * page holds lives only in memory and does not survive the navigation: the new
  * note's page asks for it again on its first save.
  */
@@ -1348,7 +1354,7 @@ export async function createNote(opts: CreateNoteOptions): Promise<void> {
   try {
     result = await postCreate(dest.path, dest.createDirs, headers);
   } catch (err) {
-    window.alert(`Create failed: ${(err as Error).message}`);
+    await alertDialog(`Create failed: ${(err as Error).message}`);
     return;
   }
   if (result.ok) {
@@ -1356,7 +1362,7 @@ export async function createNote(opts: CreateNoteOptions): Promise<void> {
     return;
   }
   if (result.status === 401) opts.onAuthRequired?.();
-  window.alert(describeFileOpError(result.status, 'create'));
+  await alertDialog(describeFileOpError(result.status, 'create'));
 }
 
 /** A header bar button (Cancel / ⋯ / Save): text only, native-sheet styling. */

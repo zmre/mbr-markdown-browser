@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest'
 import {
   deriveUrlPath,
+  encodeUrlPath,
   indexFileOf,
-  knownUrlPaths,
+  listedPages,
+  probeUrls,
   resolveFileUrlPath,
 } from './file-url.ts'
 
@@ -49,46 +51,79 @@ describe('deriveUrlPath', () => {
 })
 
 describe('resolveFileUrlPath', () => {
-  const known = new Set(['/docs/guide/', '/docs/', '/'])
+  const listed = new Map([
+    ['docs/guide.md', '/docs/guide/'],
+    ['odd/place.md', '/elsewhere/place/'],
+  ])
 
-  it('returns a verified path', () => {
-    expect(resolveFileUrlPath('docs/guide.md', 'index.md', known)).toBe('/docs/guide/')
+  it('looks the page up in the site index', () => {
+    expect(resolveFileUrlPath('docs/guide.md', 'index.md', listed)).toBe('/docs/guide/')
+    // Even where the ordinary rules would have guessed something else.
+    expect(resolveFileUrlPath('./odd/place.md', 'index.md', listed)).toBe('/elsewhere/place/')
   })
 
-  it('returns null when the derived page is not in the site index', () => {
-    // The static_folder overlay hides a directory level, so a derived path can
-    // be wrong. A note that renders as plain text beats a link that 404s.
-    expect(resolveFileUrlPath('content/hidden.md', 'index.md', known)).toBeNull()
+  it('returns null for a file the index does not list', () => {
+    // A note that renders as plain text beats a link that 404s.
+    expect(resolveFileUrlPath('content/hidden.md', 'index.md', listed)).toBeNull()
   })
 
   it('falls back to the unverified guess before site.json has loaded', () => {
-    expect(resolveFileUrlPath('docs/guide.md', 'index.md', new Set())).toBe('/docs/guide/')
+    expect(resolveFileUrlPath('docs/guide.md', 'index.md', new Map())).toBe('/docs/guide/')
   })
 
   it('returns null for a non-page', () => {
-    expect(resolveFileUrlPath('logo.png', 'index.md', known)).toBeNull()
+    expect(resolveFileUrlPath('logo.png', 'index.md', listed)).toBeNull()
   })
 })
 
-describe('knownUrlPaths', () => {
-  it('collects url_path values', () => {
-    const set = knownUrlPaths({
-      markdown_files: [{ url_path: '/a/' }, { url_path: '/b/' }],
+describe('listedPages', () => {
+  it('maps source paths to URL paths', () => {
+    const pages = listedPages({
+      markdown_files: [
+        { raw_path: 'a.md', url_path: '/a/' },
+        { raw_path: 'docs/index.md', url_path: '/docs/' },
+      ],
     })
-    expect([...set].sort()).toEqual(['/a/', '/b/'])
+    expect([...pages]).toEqual([
+      ['a.md', '/a/'],
+      ['docs/index.md', '/docs/'],
+    ])
   })
 
   it('is empty for a missing or malformed payload', () => {
-    expect(knownUrlPaths(null).size).toBe(0)
-    expect(knownUrlPaths({}).size).toBe(0)
-    expect(knownUrlPaths({ markdown_files: 'nope' }).size).toBe(0)
+    expect(listedPages(null).size).toBe(0)
+    expect(listedPages({}).size).toBe(0)
+    expect(listedPages({ markdown_files: 'nope' }).size).toBe(0)
   })
 
-  it('skips entries with no usable url_path', () => {
-    const set = knownUrlPaths({
-      markdown_files: [{ url_path: '/a/' }, {}, { url_path: '' }, null, 7],
+  it('skips entries without both paths', () => {
+    const pages = listedPages({
+      markdown_files: [{ raw_path: 'a.md', url_path: '/a/' }, {}, { url_path: '/b/' }, { raw_path: 'c.md' }, null, 7],
     })
-    expect([...set]).toEqual(['/a/'])
+    expect([...pages.keys()]).toEqual(['a.md'])
+  })
+})
+
+describe('encodeUrlPath', () => {
+  it('encodes each segment and keeps the slashes', () => {
+    expect(encodeUrlPath('/sp ace/100% #1?/')).toBe('/sp%20ace/100%25%20%231%3F/')
+    expect(encodeUrlPath('/')).toBe('/')
+  })
+})
+
+describe('probeUrls', () => {
+  const listed = new Map([['odd/place.md', '/elsewhere/my place/']])
+
+  it('asks at the listed page, then at the file itself', () => {
+    expect(probeUrls('odd/place.md', 'index.md', listed)).toEqual(['/elsewhere/my%20place/', '/odd/place.md'])
+  })
+
+  it('derives the page of an unlisted file', () => {
+    expect(probeUrls('docs/index.md', 'index.md', listed)).toEqual(['/docs/', '/docs/index.md'])
+  })
+
+  it('has nothing to ask for a file that is not a page', () => {
+    expect(probeUrls('logo.png', 'index.md', listed)).toEqual([])
   })
 })
 

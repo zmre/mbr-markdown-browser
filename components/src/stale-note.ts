@@ -5,7 +5,8 @@
  *
  * Shared by the in-document task checkboxes (`mbr-task-doc.ts`), the task
  * panel, the flashcard deck's review writer and the editor. Stateless — no
- * fetches, no caches — so the lazy chunks may import it.
+ * fetches, no caches — so the lazy chunks may import it, as they may the
+ * `dialog.ts` it asks with.
  *
  * The statuses come from the edit endpoints (`server.rs`):
  *
@@ -25,6 +26,8 @@
  * a reload changes nothing, so writers show {@link LINE_ENDINGS_MESSAGE} and
  * stop, without offering one.
  */
+
+import { confirmDialog } from './dialog.js'
 
 /** Why a note-level write could not go ahead because the page is stale. */
 export type StaleNoteKind = 'changed' | 'downloading'
@@ -106,23 +109,26 @@ export function staleNoteMessage(kind: StaleNoteKind): string {
 
 /** Injection points for {@link offerReload}; the defaults are the page's own. */
 export interface ReloadHooks {
-  readonly confirm?: (question: string) => boolean
+  readonly confirm?: (question: string) => Promise<boolean>
   readonly reload?: () => void
 }
 
 /**
  * Ask whether to reload the page for the latest version of the note, and do
- * it if the reader agrees. Returns whether the page is reloading.
+ * it if the reader agrees. Resolves to whether the page is reloading.
  *
- * `confirm` rather than a component of our own: it is modal, needs no styles
- * in any of the shadow roots involved, and the iOS app implements it natively
- * (`DialogModel` in `apple/ios`). `statement` is what happened; the question
- * is appended.
+ * `statement` is what happened; the question is appended.
  */
-export function offerReload(statement: string = NOTE_CHANGED_MESSAGE, hooks: ReloadHooks = {}): boolean {
-  const ask = hooks.confirm ?? ((question: string) => window.confirm(question))
+export async function offerReload(
+  statement: string = NOTE_CHANGED_MESSAGE,
+  hooks: ReloadHooks = {}
+): Promise<boolean> {
+  const ask =
+    hooks.confirm ??
+    ((message: string) =>
+      confirmDialog({ message, confirmLabel: 'Reload', cancelLabel: 'Not now', defaultButton: 'confirm' }))
   const reload = hooks.reload ?? (() => window.location.reload())
-  if (!ask(`${statement} ${RELOAD_QUESTION}`)) return false
+  if (!(await ask(`${statement} ${RELOAD_QUESTION}`))) return false
   reload()
   return true
 }

@@ -31,7 +31,8 @@
  * of a cached array. Two mbr windows open on the same repo would otherwise
  * clobber each other silently — one saves, the other saves its own stale copy
  * of the whole list, and the first note is gone. A `storage` listener keeps
- * both windows' markers and note counts live.
+ * both windows' markers and note counts live, and a `pageshow` listener catches
+ * up a page the browser brings back from its back/forward cache.
  */
 
 import {
@@ -51,7 +52,7 @@ let cache: ParsedEnvelope | null = null
 /** Listeners notified after any change, including one made by another window. */
 const listeners = new Set<() => void>()
 
-/** True once the `storage` listener is attached. */
+/** True once the `storage` and `pageshow` listeners are attached. */
 let listening = false
 
 /**
@@ -115,9 +116,20 @@ function ensureListening(): void {
   // invalidate this repo's cache.
   window.addEventListener('storage', (event) => {
     if (event.key !== null && event.key !== storageKey()) return
-    cache = null
-    notify()
+    reload()
   })
+  // Back and Forward can bring a page back with its memory as it was left. It
+  // got no `storage` events while it was suspended, so notes written on the
+  // pages visited since are missing from the cache.
+  window.addEventListener('pageshow', (event) => {
+    if (event.persisted) reload()
+  })
+}
+
+/** Forget the cached view and have every subscriber read the store again. */
+function reload(): void {
+  cache = null
+  notify()
 }
 
 function current(): ParsedEnvelope {
@@ -201,9 +213,16 @@ export function removeNote(id: string): boolean {
   return commit((notes) => notes.filter((note) => note.id !== id))
 }
 
-/** Delete every note. Returns false when the write was refused. */
-export function clearNotes(): boolean {
-  return commit(() => [])
+/**
+ * Delete several notes in one write and one notification. Returns false when
+ * the write was refused.
+ *
+ * By id, and never "everything that is there": a note another window added
+ * after the reader was asked is not one they agreed to delete.
+ */
+export function removeNotes(ids: Iterable<string>): boolean {
+  const gone = new Set(ids)
+  return commit((notes) => notes.filter((note) => !gone.has(note.id)))
 }
 
 /**
@@ -231,9 +250,9 @@ export function subscribe(listener: () => void): () => void {
 }
 
 /**
- * Drop the cached view.
+ * Drop the cached view without telling anyone. The next read re-parses.
  *
- * For tests, and for the `storage` path above. The next read re-parses.
+ * For tests.
  */
 export function resetStoreCache(): void {
   cache = null
@@ -250,7 +269,7 @@ export const reviewStore: ReviewStoreApi = {
   all: allNotes,
   save: saveNote,
   remove: removeNote,
-  clear: clearNotes,
+  removeMany: removeNotes,
   writable: isWritable,
   subscribe,
 }

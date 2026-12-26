@@ -143,6 +143,30 @@ skipped_version = "0.9.2"   # optional: no reminder for this version or older
 turn the check off for every user of a machine or an image, set
 `MBR_NO_UPDATE_CHECK=1`.
 
+### `[ledgeline_reporter]`
+
+For [updating Ledgeline reports](../features/report-updates.md) from the app
+window. mbr writes the folders itself when you choose **Allow**; both keys are
+optional:
+
+```toml
+[ledgeline_reporter]
+path = "~/bin/ledgeline-reporter"
+approved_folders = ["/Users/me/finance-notes"]
+```
+
+| Key | Type | Description |
+|-----|------|-------------|
+| `path` | string | The program to run: an absolute path, or one starting with `~/`. `"off"` turns the button off. Absent: mbr looks in `PATH` and then in the usual folders. A path that cannot be run turns the button off, with a warning; no other copy is used in its place. |
+| `approved_folders` | list of strings | The folders whose reports mbr may update, each exactly as listed: neither the folders inside it nor the one around it count. Remove one to be asked again. |
+
+The environment variable `MBR_LEDGELINE_REPORTER` takes the same values as `path`
+and wins over it.
+
+Like `[updates]`, this table is read **only** from the global file. In a
+repository's `.mbr/config.toml` it is ignored (with a warning): a folder of notes
+cannot say which program mbr runs, or approve itself.
+
 ## Configuration File
 
 Create `.mbr/config.toml` in your markdown repository:

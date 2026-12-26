@@ -8,7 +8,8 @@
  * Detection: <code class="language-*"> elements, except inside a block an
  * embedding app claimed (`<pre data-mbr-claimed="LANG">`, `claimed_languages`
  * in config): the app renders those itself, so they are neither highlighted
- * nor used to pick a language to load.
+ * nor used to pick a language to load. The same goes for report queries
+ * (`language-ledgeline-report`), which nothing can highlight.
  */
 import { LitElement, nothing } from 'lit'
 import { customElement } from 'lit/decorators.js'
@@ -28,14 +29,25 @@ interface WindowWithHljs extends Window {
 export const CLAIMED_ATTR = 'data-mbr-claimed'
 
 /**
- * What `highlightAll()` highlights: hljs's default (`pre code`) minus the
- * blocks a host claimed.
+ * The class of a Ledgeline report query (```` ```ledgeline-report ````). It is
+ * not a programming language: no highlighter exists for it, here or on the
+ * CDN, so its blocks are left alone and nothing is fetched for them, claimed
+ * by a host or not.
  */
-export const HIGHLIGHT_SELECTOR = `pre:not([${CLAIMED_ATTR}]) code`
+export const REPORT_QUERY_CLASS = 'language-ledgeline-report'
 
-/** The page's code blocks with a language class, minus host-claimed ones. */
+/**
+ * What `highlightAll()` highlights: hljs's default (`pre code`) minus the
+ * blocks a host claimed and report queries.
+ */
+export const HIGHLIGHT_SELECTOR = `pre:not([${CLAIMED_ATTR}]) code:not(.${REPORT_QUERY_CLASS})`
+
+/**
+ * The page's code blocks with a language class, minus host-claimed ones and
+ * report queries.
+ */
 export function highlightableCodeBlocks(root: ParentNode): Element[] {
-  return [...root.querySelectorAll('code[class*="language-"]')].filter(
+  return [...root.querySelectorAll(`code[class*="language-"]:not(.${REPORT_QUERY_CLASS})`)].filter(
     (el) => !el.closest(`[${CLAIMED_ATTR}]`)
   )
 }
@@ -72,9 +84,9 @@ export const LOCAL_LANGUAGES: ReadonlySet<string> = new Set([
  * Only aliases the module itself declares (highlight.js 11.12.0's `aliases`
  * for the vendored grammars, ours for `ledger`/`beancount`), so the class
  * resolves once the module has loaded; `mbr-hljs.test.ts` holds every entry
- * to that by loading the real files. Names a fence can only spell with
- * non-word characters (`c++`, `c#`) never reach here: `_extractLanguages`
- * takes `\w+`.
+ * to that by loading the real files. Names spelled with other characters than
+ * word characters and hyphens (`c++`, `c#`) never reach here whole:
+ * `_extractLanguages` takes `[\w-]+`.
  */
 export const LOCAL_LANGUAGE_ALIASES: ReadonlyMap<string, string> = new Map([
   ['sh', 'bash'],
@@ -240,8 +252,8 @@ export class MbrHljsElement extends LitElement {
   private _extractLanguages(codeBlocks: readonly Element[]): Set<string> {
     const langs = new Set<string>()
     codeBlocks.forEach((el) => {
-      // Match language-X or lang-X patterns
-      const match = el.className.match(/(?:language|lang)-(\w+)/)
+      // The whole name, hyphens included (`python-repl`, as hljs itself reads it).
+      const match = el.className.match(/(?:language|lang)-([\w-]+)/)
       if (match) {
         langs.add(match[1])
       }

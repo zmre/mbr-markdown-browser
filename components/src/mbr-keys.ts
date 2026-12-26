@@ -296,8 +296,9 @@ const SHORTCUTS: ShortcutCategory[] = [
       { keys: 'Enter', description: 'Open the focused note' },
       { keys: 'e', description: 'Edit the focused note' },
       { keys: 'd', description: 'Delete the focused note (confirms)' },
-      { keys: 'c', description: 'Copy the review as markdown' },
-      { keys: 'Esc', description: 'Close' },
+      { keys: 'a', description: 'Switch between this file and all files' },
+      { keys: 'c', description: 'Copy the notes shown as markdown' },
+      { keys: 'Esc', description: 'Back out of a delete, or close' },
     ],
   },
   {

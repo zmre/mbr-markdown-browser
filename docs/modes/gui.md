@@ -239,6 +239,13 @@ The hand-off is built in. mbr does not shell out to `open`, `xdg-open` or
 `rundll32`; it calls `NSWorkspace` on macOS, `ShellExecuteW` on Windows and gio's
 default-application launcher on Linux.
 
+#### The one program mbr starts
+
+mbr needs no other program, and starts one in a single case: when you press
+**Update charts and tables** on a Ledgeline report, the app window runs
+`ledgeline-reporter` on that note, after asking once per folder. See [Updating
+Ledgeline Reports](../features/report-updates.md). A server never does.
+
 #### Launching applications is GUI-only, by design
 
 **Only the GUI window ever hands a URL to the operating system.** Server mode

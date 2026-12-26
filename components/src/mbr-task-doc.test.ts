@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import './mbr-task-doc.js'
 import { flashTask, revealTaskFromHash, taskAnchorFromHash } from './mbr-task-doc.js'
 import { resetTaskToggleState, wasSelfWrite } from './task-toggle.js'
+import { dialogButtons, dialogMessage } from './dialog.test-support.js'
 
 /**
  * Rendered markup for one open and one completed task, as `html.rs` emits it,
@@ -39,7 +40,6 @@ const PATCHED: Record<number, string> = {
 }
 
 let fetchMock: ReturnType<typeof vi.fn>
-let alertMock: ReturnType<typeof vi.fn>
 
 /** Raw reads always succeed; `/.mbr/task` answers with `taskStatus`. */
 function routeFetch(taskStatus = 200) {
@@ -201,8 +201,6 @@ describe('in-document checkbox toggling', () => {
     fetchMock = vi.fn()
     globalThis.fetch = fetchMock as unknown as typeof fetch
     routeFetch()
-    alertMock = vi.fn()
-    window.alert = alertMock as unknown as typeof window.alert
   })
 
   afterEach(() => {
@@ -327,36 +325,42 @@ describe('in-document checkbox toggling', () => {
 
     expect(checkbox(3).checked).toBe(false)
     expect(checkbox(3).dataset.mbrTaskStatus).toBe('open')
-    expect(alertMock).toHaveBeenCalledOnce()
+    expect(dialogButtons().map((b) => b.textContent)).toEqual(['OK'])
+  })
+
+  it('says it once for two quick clicks that both failed', async () => {
+    routeFetch(500)
+    element = await mount()
+
+    checkbox(3).click()
+    checkbox(3).click()
+    await flush()
+
+    expect(document.querySelectorAll('[data-mbr-dialog]')).toHaveLength(1)
   })
 
   it('reverts a 409 and offers to reload the changed note', async () => {
     routeFetch(409)
-    const confirmMock = vi.fn((_question?: string) => false)
-    window.confirm = confirmMock
     element = await mount()
 
     checkbox(3).click()
     await flush()
 
     expect(checkbox(3).dataset.mbrTaskStatus).toBe('open')
-    expect(alertMock).not.toHaveBeenCalled()
-    expect(confirmMock).toHaveBeenCalledOnce()
-    expect(confirmMock.mock.calls[0][0]).toMatch(/changed somewhere else.*Reload it/)
+    expect(dialogMessage()).toMatch(/changed somewhere else.*Reload it/)
+    expect(dialogButtons().map((b) => b.textContent)).toEqual(['Not now', 'Reload'])
   })
 
   it('explains a note that is still downloading without offering a reload', async () => {
     routeFetch(503)
-    const confirmMock = vi.fn((_question?: string) => false)
-    window.confirm = confirmMock
     element = await mount()
 
     checkbox(3).click()
     await flush()
 
     expect(checkbox(3).dataset.mbrTaskStatus).toBe('open')
-    expect(confirmMock).not.toHaveBeenCalled()
-    expect(alertMock.mock.calls[0][0]).toMatch(/still downloading/)
+    expect(dialogMessage()).toMatch(/still downloading/)
+    expect(dialogButtons().map((b) => b.textContent)).toEqual(['OK'])
   })
 
   it('ignores a click on a marker span, which is nobody’s checkbox', async () => {

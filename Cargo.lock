@@ -3234,6 +3234,7 @@ dependencies = [
  "reqwest",
  "rfd",
  "rpassword",
+ "rustix",
  "semver",
  "serde",
  "serde_json",

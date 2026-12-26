@@ -575,15 +575,19 @@ async fn run(args: cli::Args) -> Result<ExitCode, MbrError> {
             // Behind a `LiveServer` so Cmd/Ctrl+R (and a changed
             // `.mbr/config.toml`) reloads the configuration on the same port.
             let reader = cli::config_reader(absolute_path.clone(), true, args.clone());
-            let live = match mbr::live::LiveServer::init(config.clone(), true, reader) {
-                Ok(live) => live,
-                Err(e) => {
-                    tracing::error!(
-                        "Couldn't initialize the server: {e}. Try with -s for more info"
-                    );
-                    return Ok(ExitCode::SUCCESS);
-                }
-            };
+            // Looks for `ledgeline-reporter` in the background, for the button
+            // on report pages.
+            let customize = mbr::report_update::window::server_customizer(&config.root_dir);
+            let live =
+                match mbr::live::LiveServer::init_with(config.clone(), true, reader, customize) {
+                    Ok(live) => live,
+                    Err(e) => {
+                        tracing::error!(
+                            "Couldn't initialize the server: {e}. Try with -s for more info"
+                        );
+                        return Ok(ExitCode::SUCCESS);
+                    }
+                };
             let (ready_tx, ready_rx) = tokio::sync::oneshot::channel::<u16>();
             let serving = std::sync::Arc::clone(&live);
             let handle = tokio::spawn(async move {

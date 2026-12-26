@@ -1,7 +1,7 @@
 ---
 title: Checking for Updates
 description: The opt-in check for a newer release of mbr — asked once, off until you say yes, and nothing about you or your notes is sent
-order: 18
+order: 19
 ---
 
 # Checking for Updates

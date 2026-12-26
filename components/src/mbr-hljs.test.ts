@@ -115,6 +115,32 @@ describe('UNIT MbrHljsElement / hljsSettled', () => {
     expect(mocks.loadCss).not.toHaveBeenCalled()
   })
 
+  it('never loads anything for a report query, claimed or not', async () => {
+    document.body.innerHTML = '<pre><code class="language-ledgeline-report">balance</code></pre>'
+    stubHljs()
+    await mount()
+    expect(mocks.loadScript).not.toHaveBeenCalled()
+    expect(mocks.loadCss).not.toHaveBeenCalled()
+  })
+
+  it('leaves a report query out while highlighting the rest of the page', async () => {
+    document.body.innerHTML = CODE + '<pre><code class="language-ledgeline-report">balance</code></pre>'
+    stubHljs()
+    await mount()
+    expect(mocks.loadScript.mock.calls.map(([src]) => src)).toEqual(['/.mbr/hljs.js', '/.mbr/hljs.lang.rust.js'])
+    const matched = [...document.querySelectorAll(HIGHLIGHT_SELECTOR)].map((el) => el.className)
+    expect(matched).toEqual(['language-rust'])
+  })
+
+  it('reads a hyphenated language name whole', async () => {
+    document.body.innerHTML = '<pre><code class="language-python-repl">&gt;&gt;&gt; 1</code></pre>'
+    stubHljs()
+    await mount()
+    const loaded = mocks.loadScript.mock.calls.map(([src]) => src)
+    expect(loaded).toHaveLength(2)
+    expect(loaded[1]).toMatch(/\/languages\/python-repl\.min\.js$/)
+  })
+
   it('highlights the other blocks and keeps hljs off the claimed ones', async () => {
     document.body.innerHTML =
       CODE +

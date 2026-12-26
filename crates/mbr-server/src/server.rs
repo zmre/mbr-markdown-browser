@@ -1148,6 +1148,11 @@ pub struct Server {
     /// live-reload WebSocket. Handed on to the next server by a configuration
     /// reload ([`Server::reinit`]), so the sockets and the watcher outlive it.
     file_change_tx: broadcast::Sender<mbr_core::change_event::FileChangeEvent>,
+    /// The per-file write locks, handed on by a configuration reload like the
+    /// change channel: a lock taken before the reload still holds after it.
+    file_write_locks: Arc<FileWriteLocks>,
+    /// See [`ServerConfig::report_updates`].
+    report_updates: ReportUpdates,
     /// Set by [`Server::retire`]: the background tasks subscribed to
     /// `file_change_tx` stop at their next idle point. Only a reload retires a
     /// server — the channel it shares never closes, so nothing else would
@@ -1328,44 +1333,35 @@ impl ChangeApplier {
     /// Applies one batch of change events.
     ///
     /// For [`ChangeSource::Events`], small batches (<= [`SURGICAL_THRESHOLD`]
-    /// files) are applied file by file and larger ones rescan, and modified
-    /// non-markdown files are dropped (only a markdown file's contents feed an
-    /// index). Every derived cache is dropped afterwards, since none of them
-    /// re-checks mtimes.
+    /// events) are applied file by file and larger ones rescan. What the events
+    /// of a small batch mean is first settled against the disk
+    /// ([`Repo::resolve_changes`]): a renamed folder is one event however many
+    /// files it holds. Modified non-markdown files are dropped (only a markdown
+    /// file's contents feed an index). Every derived cache is dropped
+    /// afterwards, since none of them re-checks mtimes.
     async fn apply(
         &self,
         pending_events: Vec<mbr_core::change_event::FileChangeEvent>,
         source: ChangeSource,
     ) {
-        // Filter to only relevant events
-        let relevant_events: Vec<_> = pending_events
-            .into_iter()
-            .filter(|event| match event.event {
-                // A configuration reload, not a file change.
-                mbr_core::change_event::ChangeEventType::Reloaded => false,
-                mbr_core::change_event::ChangeEventType::Created
-                | mbr_core::change_event::ChangeEventType::Deleted => true,
-                mbr_core::change_event::ChangeEventType::Modified => {
-                    source == ChangeSource::Diff
-                        || self
-                            .markdown_extensions
-                            .iter()
-                            .any(|ext| event.relative_path.ends_with(&format!(".{}", ext)))
-                }
-            })
-            .collect();
-
-        if relevant_events.is_empty() {
-            return;
-        }
-        let rescan = source == ChangeSource::Events && relevant_events.len() > SURGICAL_THRESHOLD;
-        let periodic_changed = rescan
-            || relevant_events.iter().any(|event| {
-                may_change_periodic_index(
-                    Path::new(&event.relative_path),
-                    &self.markdown_extensions,
-                )
-            });
+        let markdown_extensions = self.markdown_extensions.clone();
+        let is_relevant = move |event: &mbr_core::change_event::FileChangeEvent| match event.event {
+            // A configuration reload, not a file change.
+            mbr_core::change_event::ChangeEventType::Reloaded => false,
+            mbr_core::change_event::ChangeEventType::Created
+            | mbr_core::change_event::ChangeEventType::Deleted => true,
+            mbr_core::change_event::ChangeEventType::Modified => {
+                source == ChangeSource::Diff
+                    || markdown_extensions
+                        .iter()
+                        .any(|ext| event.relative_path.ends_with(&format!(".{}", ext)))
+            }
+        };
+        let relevant = pending_events
+            .iter()
+            .filter(|event| is_relevant(event))
+            .count();
+        let rescan = source == ChangeSource::Events && relevant > SURGICAL_THRESHOLD;
 
         let repo = Arc::clone(&self.repo);
         let base_dir = self.base_dir.clone();
@@ -1376,35 +1372,57 @@ impl ChangeApplier {
         #[cfg(feature = "watcher")]
         let watcher_handle = Arc::clone(&self.watcher_handle);
 
-        if !rescan {
-            // Surgical invalidation: update individual files
-            tracing::debug!(
-                "Surgical invalidation for {} file(s)",
-                relevant_events.len()
-            );
+        let periodic_changed = if !rescan {
             // Serialized against the initial index build, which an edit
             // interleaving with it could be undone by (see
             // `backlinks::apply_file_changes`).
             let _index_guard = index_lock.lock().await;
-            tokio::task::spawn_blocking(move || {
+            let applied = tokio::task::spawn_blocking(move || {
+                #[cfg(feature = "watcher")]
+                let known_mounts = repo.mounts().len();
+                // Surgical invalidation: update individual files. A diff is
+                // exact as it is.
+                let mut changes = match source {
+                    ChangeSource::Events => repo.resolve_changes(&pending_events),
+                    ChangeSource::Diff => pending_events,
+                };
+                changes.retain(is_relevant);
+                if changes.is_empty() {
+                    return changes;
+                }
+                tracing::debug!("Surgical invalidation for {} file(s)", changes.len());
                 // The task index is patched per file, after the repository
                 // (a no-op until it has actually been built).
                 mbr_core::backlinks::apply_file_changes(
                     &repo,
                     &inbound_index,
                     &link_index_cfg,
-                    &relevant_events,
+                    &changes,
                     |abs_path, event| task_index.invalidate_file(abs_path, event, &repo),
                 );
+                // A folder that was moved in can hold links out.
+                #[cfg(feature = "watcher")]
+                if repo.mounts().len() > known_mounts {
+                    sync_watched_mounts(&watcher_handle, &repo);
+                }
+                changes
             })
-            .await
-            .ok();
+            .await;
+            match applied {
+                // A folder that was added or removed changes its parent's
+                // listing even when it holds no file.
+                Ok(changes) if changes.is_empty() && relevant == 0 => return,
+                Ok(changes) => changes.iter().any(|event| {
+                    may_change_periodic_index(
+                        Path::new(&event.relative_path),
+                        &self.markdown_extensions,
+                    )
+                }),
+                Err(_) => true,
+            }
         } else {
             // Too many changes — full rescan
-            tracing::info!(
-                "Full rescan triggered: {} file changes exceed threshold",
-                relevant_events.len()
-            );
+            tracing::info!("Full rescan triggered: {relevant} file changes exceed threshold");
             tokio::task::spawn_blocking(move || {
                 repo.full_rescan();
                 // A rescan can discover links created since startup.
@@ -1425,7 +1443,8 @@ impl ChangeApplier {
             })
             .await
             .ok();
-        }
+            true
+        };
 
         // The repository changed, so every cache derived from file
         // contents may be stale. Drop them all; they are rebuilt lazily
@@ -1611,6 +1630,33 @@ pub struct ServerConfig {
     /// adds its own. See
     /// [`mbr_core::page_template::requested_template_unless_disabled`].
     pub page_templates_disabled_for: Vec<String>,
+    /// Whether pages offer "Update charts and tables" on Ledgeline reports.
+    /// Off, and stays off, for everyone but mbr's own window: only that window
+    /// answers the button (over IPC, never HTTP), so `mbr -s` and embedding
+    /// apps have nothing to set here. See [`ReportUpdates`].
+    pub report_updates: ReportUpdates,
+}
+
+/// A switch the app window shares with its server: whether report pages show
+/// the "Update charts and tables" button (`__MBR_CONFIG__.reportUpdate`).
+///
+/// Shared (clones are one switch) and read on every render, because the window
+/// looks for `ledgeline-reporter` on another thread and may finish after the
+/// server started. It only shows a button. The server never runs anything: the
+/// window that owns the switch does, when the reader asks.
+#[derive(Clone, Debug, Default)]
+pub struct ReportUpdates(Arc<std::sync::atomic::AtomicBool>);
+
+impl ReportUpdates {
+    /// Offers the button from the next rendered page on, or stops offering it.
+    pub fn offer(&self, on: bool) {
+        self.0.store(on, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Whether the button is offered.
+    pub fn offered(&self) -> bool {
+        self.0.load(std::sync::atomic::Ordering::Relaxed)
+    }
 }
 
 /// The repository storage an embedding app hands the server.
@@ -1713,6 +1759,7 @@ impl From<&mbr_core::config::Config> for ServerConfig {
             collapsed_fences: config.collapsed_fences.clone(),
             collapsed_regions: config.collapsed_regions.clone(),
             page_shortcuts: true,
+            report_updates: ReportUpdates::default(),
             page_templates_disabled_for: config.page_templates_disabled_for.clone(),
         }
     }
@@ -2028,6 +2075,8 @@ pub struct ServerState {
     /// Serializes read-patch-write cycles on one file across the in-place
     /// write endpoints (`/.mbr/edit`, `/.mbr/task`, `/.mbr/flashcard-review`).
     pub file_write_locks: Arc<FileWriteLocks>,
+    /// See [`ServerConfig::report_updates`].
+    pub report_updates: ReportUpdates,
     /// Applies index changes; a page render uses it to index a note that
     /// arrived from a file provider since the scan (see
     /// [`Server::index_note_if_arrived`]).
@@ -2630,6 +2679,7 @@ impl Server {
             collapsed_fences,
             collapsed_regions,
             page_shortcuts,
+            report_updates,
             page_templates_disabled_for,
         } = config;
         let fences = mbr_core::fences::FenceRules::new(&claimed_languages, &collapsed_fences)
@@ -2644,6 +2694,10 @@ impl Server {
             }
             _ => Arc::new(OembedCache::new(oembed_cache_size)),
         };
+        let file_write_locks = previous.map_or_else(
+            || Arc::new(FileWriteLocks::default()),
+            |previous| Arc::clone(&previous.file_write_locks),
+        );
 
         // Media metadata (cover JPEGs, chapters, captions) gets its own budget:
         // it used to borrow the oembed *text* cache size, so a couple of dozen
@@ -3140,7 +3194,8 @@ impl Server {
             tasks_stamp_done,
             tasks_default_include,
             task_index,
-            file_write_locks: Arc::new(FileWriteLocks::default()),
+            file_write_locks: Arc::clone(&file_write_locks),
+            report_updates: report_updates.clone(),
             edit_enabled,
             edit_require_token_on_loopback,
             edit_token_hash,
@@ -3223,6 +3278,8 @@ impl Server {
             restored_files,
             templates: templates_for_server,
             file_change_tx,
+            file_write_locks,
+            report_updates,
             retired,
             repo_inputs,
             #[cfg(feature = "watcher")]
@@ -3272,6 +3329,19 @@ impl Server {
     /// does not parse keeps the previous set and is logged; `false` then.
     pub fn reload_templates(&self) -> bool {
         reload_templates(&self.templates)
+    }
+
+    /// The switch behind report pages' "Update charts and tables" button.
+    pub fn report_updates(&self) -> &ReportUpdates {
+        &self.report_updates
+    }
+
+    /// Holds this server's write lock for the note at `path` (its canonical
+    /// path) until the guard is dropped, so an editor save, a task toggle or a
+    /// flashcard review of that note waits. For the app window while another
+    /// program rewrites the note. Blocking: call it from a plain thread.
+    pub fn lock_note_blocking(&self, path: &Path) -> tokio::sync::OwnedMutexGuard<()> {
+        self.file_write_locks.lock_blocking(path)
     }
 
     /// The repository index this server serves.
@@ -8391,6 +8461,15 @@ impl Server {
         extra_context.insert(
             "edit_enabled".to_string(),
             serde_json::Value::Bool(edit_enabled),
+        );
+        // The "Update charts and tables" button of a Ledgeline report. Always
+        // inserted, `false` included: a frontmatter key of the same name would
+        // otherwise become the variable.
+        extra_context.insert(
+            "report_update".to_string(),
+            serde_json::Value::Bool(
+                config.gui_mode && edit_enabled && config.report_updates.offered(),
+            ),
         );
         // Where the note is on disk, for the info panel's File row — GUI only:
         // a served page must never tell its readers the host's filesystem

@@ -266,7 +266,7 @@ to reach further.
 **To Static Generator:**
 - mbr output is plain HTML, compatible with any host
 - Search uses Pagefind (works standalone)
-- No runtime dependencies
+- No runtime dependencies: neither the site nor the build needs another program
 
 ## IDE/Editor Integration
 

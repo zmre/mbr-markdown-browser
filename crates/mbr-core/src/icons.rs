@@ -151,6 +151,10 @@ pub const ICONS: &[(&str, &str)] = &[
     ),
     ("play", include_str!("../templates/icons/play.svg")),
     ("plus", include_str!("../templates/icons/plus.svg")),
+    (
+        "refresh-cw",
+        include_str!("../templates/icons/refresh-cw.svg"),
+    ),
     ("scan", include_str!("../templates/icons/scan.svg")),
     ("search", include_str!("../templates/icons/search.svg")),
     ("shrink", include_str!("../templates/icons/shrink.svg")),

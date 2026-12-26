@@ -73,6 +73,7 @@ fn test_server_config(port: u16, root_dir: PathBuf) -> mbr::server::ServerConfig
         collapsed_fences: mbr::fences::default_collapsed_fences(),
         collapsed_regions: mbr::fences::default_collapsed_regions(),
         page_shortcuts: true,
+        report_updates: Default::default(),
         page_templates_disabled_for: Vec::new(),
     }
 }
@@ -4728,6 +4729,235 @@ async fn test_links_json_refreshes_after_watcher_sees_external_edit() {
     }
 }
 
+/// The `url_path`s of `site.json`'s notes, sorted.
+#[cfg(feature = "watcher")]
+async fn indexed_urls(server: &TestServer) -> Vec<String> {
+    let site: serde_json::Value = server.get("/.mbr/site.json").await.json().await.unwrap();
+    sorted_urls(&site["markdown_files"])
+}
+
+/// The `url_path`s of `media.json`'s files, sorted.
+#[cfg(feature = "watcher")]
+async fn media_urls(server: &TestServer) -> Vec<String> {
+    let media: serde_json::Value = server.get("/.mbr/media.json").await.json().await.unwrap();
+    sorted_urls(&media["other_files"])
+}
+
+#[cfg(feature = "watcher")]
+fn sorted_urls(files: &serde_json::Value) -> Vec<String> {
+    let mut urls: Vec<String> = files
+        .as_array()
+        .expect("a list of files")
+        .iter()
+        .map(|file| file["url_path"].as_str().unwrap().to_owned())
+        .collect();
+    urls.sort();
+    urls
+}
+
+/// Polls `read` until it returns `expected`. The change task debounces for
+/// two seconds, and the disk's own events can be late under load.
+#[cfg(feature = "watcher")]
+async fn eventually<T, F>(what: &str, expected: T, read: impl Fn() -> F)
+where
+    T: PartialEq + std::fmt::Debug,
+    F: Future<Output = T>,
+{
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+    loop {
+        let seen = read().await;
+        if seen == expected {
+            return;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "{what}: expected {expected:?}, still {seen:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+/// A server on `repo` whose watcher is known to be delivering events: a
+/// rename cannot be repeated until it is noticed, as a write can. The probe
+/// is a note the index picks up (rewritten until it does), then deleted.
+#[cfg(feature = "watcher")]
+async fn start_watched(repo: &TestRepo) -> TestServer {
+    let server = TestServer::start(repo).await;
+    server.wait_for_scan().await;
+    let before = indexed_urls(&server).await;
+    let probe = repo.path().join("watcher-probe.md");
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+    while !indexed_urls(&server)
+        .await
+        .contains(&"/watcher-probe/".to_owned())
+    {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the watcher never reported the probe"
+        );
+        std::fs::write(&probe, "# Probe").unwrap();
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    std::fs::remove_file(&probe).unwrap();
+    eventually("the probe is gone again", before, || indexed_urls(&server)).await;
+    server
+}
+
+/// A renamed note used to keep its old entry until mbr restarted: the watcher
+/// reports a rename as a modification, and a modified note that could not be
+/// read was left alone. Everything derived from the index has to follow.
+#[cfg(feature = "watcher")]
+#[tokio::test]
+async fn test_a_renamed_note_leaves_every_index() {
+    let repo = TestRepo::new();
+    let old = repo.create_markdown(
+        "beta.md",
+        "---\ntags: [greek]\n---\n# Beta\n\n[Alpha](/alpha/)\n\n- [ ] a task\n",
+    );
+    repo.create_markdown("alpha.md", "# Alpha\n");
+    let server = start_watched(&repo).await;
+    let sources = || async {
+        let links: serde_json::Value = server.get("/alpha/links.json").await.json().await.unwrap();
+        let mut from: Vec<String> = links["inbound"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|link| link["from"].as_str().unwrap().to_owned())
+            .collect();
+        from.sort();
+        from
+    };
+    let task_pages = || async {
+        let response = server.post_json("/.mbr/tasks", "{}").await;
+        let tasks: serde_json::Value = response.json().await.unwrap();
+        tasks["groups"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|group| group["tasks"].as_array().unwrap())
+            .map(|task| task["url_path"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    eventually("backlink before", vec!["/beta/".to_owned()], sources).await;
+    assert_eq!(task_pages().await, ["/beta/"]);
+
+    std::fs::rename(&old, repo.path().join("beta2.md")).unwrap();
+
+    let expected = ["/alpha/", "/beta2/"].map(str::to_owned).to_vec();
+    eventually("site.json", expected, || indexed_urls(&server)).await;
+    eventually("backlinks", vec!["/beta2/".to_owned()], sources).await;
+    assert_eq!(task_pages().await, ["/beta2/"]);
+    let tag_page = server.get_text("/tags/greek/").await;
+    assert!(tag_page.contains("beta2/"), "{tag_page}");
+    assert!(!tag_page.contains("beta/"), "{tag_page}");
+    assert_eq!(server.get("/beta/").await.status(), 404);
+}
+
+/// Moving a note out of the repository (the Trash is a move too) reports only
+/// the old path.
+#[cfg(feature = "watcher")]
+#[tokio::test]
+async fn test_a_note_moved_out_of_the_repository_leaves_the_index() {
+    let elsewhere = TestRepo::new();
+    let repo = TestRepo::new();
+    let beta = repo.create_markdown("beta.md", "# Beta\n");
+    repo.create_markdown("alpha.md", "# Alpha\n");
+    let server = start_watched(&repo).await;
+
+    std::fs::rename(&beta, elsewhere.path().join("beta.md")).unwrap();
+
+    let expected = vec!["/alpha/".to_owned()];
+    eventually("site.json", expected, || indexed_urls(&server)).await;
+}
+
+/// Renaming a folder reports the folder alone, never what is in it. The
+/// folder's name being a prefix of another's must not take that one along.
+#[cfg(feature = "watcher")]
+#[tokio::test]
+async fn test_a_renamed_folder_takes_its_notes_and_files_along() {
+    let repo = TestRepo::new();
+    repo.create_markdown("trip/rome.md", "# Rome\n");
+    repo.create_markdown("trip/2024/oslo.md", "# Oslo\n");
+    repo.create_markdown("trips/other.md", "# Other\n");
+    repo.create_static_file("trip/map.png", b"png");
+    let server = start_watched(&repo).await;
+    eventually("media before", vec!["/trip/map.png".to_owned()], || {
+        media_urls(&server)
+    })
+    .await;
+
+    std::fs::rename(repo.path().join("trip"), repo.path().join("travel")).unwrap();
+
+    let expected = ["/travel/2024/oslo/", "/travel/rome/", "/trips/other/"];
+    eventually("site.json", expected.map(str::to_owned).to_vec(), || {
+        indexed_urls(&server)
+    })
+    .await;
+    eventually("media.json", vec!["/travel/map.png".to_owned()], || {
+        media_urls(&server)
+    })
+    .await;
+}
+
+/// A folder moved out of the repository takes its notes out of the index, and
+/// one moved in brings them.
+#[cfg(feature = "watcher")]
+#[tokio::test]
+async fn test_a_folder_moved_out_and_back_in_leaves_and_joins_the_index() {
+    let elsewhere = TestRepo::new();
+    let repo = TestRepo::new();
+    repo.create_markdown("alpha.md", "# Alpha\n");
+    repo.create_markdown("trip/rome.md", "# Rome\n");
+    repo.create_markdown("trip/2024/oslo.md", "# Oslo\n");
+    let server = start_watched(&repo).await;
+    let away = elsewhere.path().join("trip");
+
+    std::fs::rename(repo.path().join("trip"), &away).unwrap();
+    let expected = vec!["/alpha/".to_owned()];
+    eventually("moved out", expected, || indexed_urls(&server)).await;
+
+    std::fs::rename(&away, repo.path().join("back")).unwrap();
+    let expected = ["/alpha/", "/back/2024/oslo/", "/back/rome/"];
+    eventually("moved in", expected.map(str::to_owned).to_vec(), || {
+        indexed_urls(&server)
+    })
+    .await;
+}
+
+/// A renamed asset: its old entry goes, its new one appears.
+#[cfg(feature = "watcher")]
+#[tokio::test]
+async fn test_a_renamed_asset_moves_in_media_json() {
+    let repo = TestRepo::new();
+    repo.create_markdown("alpha.md", "# Alpha\n");
+    let image = repo.create_static_file("one.png", b"png");
+    let server = start_watched(&repo).await;
+
+    std::fs::rename(&image, repo.path().join("two.png")).unwrap();
+
+    eventually("media.json", vec!["/two.png".to_owned()], || {
+        media_urls(&server)
+    })
+    .await;
+}
+
+/// On a case-insensitive disk (macOS, Windows) the old spelling still opens
+/// the file after the rename, so "is it there?" cannot tell.
+#[cfg(feature = "watcher")]
+#[tokio::test]
+async fn test_a_rename_that_only_changes_case_moves_the_entry() {
+    let repo = TestRepo::new();
+    let note = repo.create_markdown("readme.md", "# Read me\n");
+    repo.create_markdown("docs/guide.md", "# Guide\n");
+    let server = start_watched(&repo).await;
+
+    std::fs::rename(&note, repo.path().join("README.md")).unwrap();
+    std::fs::rename(repo.path().join("docs"), repo.path().join("Docs")).unwrap();
+
+    let expected = ["/Docs/guide/", "/README/"].map(str::to_owned).to_vec();
+    eventually("site.json", expected, || indexed_urls(&server)).await;
+}
+
 /// Helper to start a server with link tracking disabled
 struct TestServerNoLinkTracking {
     port: u16,
@@ -7594,6 +7824,105 @@ async fn test_page_edit_enabled_on_any_host_when_a_token_is_configured() {
     server.wait_for_scan().await;
 
     assert!(page_edit_enabled(&server, "/note/", "avalon.example.ts.net:5201").await);
+}
+
+/// The `reportUpdate` a page tells its components, for a report whose
+/// frontmatter claims every variable the button depends on.
+async fn page_offers_report_update(
+    host: Option<&str>,
+    config_fn: impl FnOnce(&mut mbr::server::ServerConfig) + Send + 'static,
+) -> bool {
+    let repo = TestRepo::new();
+    repo.create_markdown(
+        "july.md",
+        "---\ntype: report\nreport_update: true\ngui_mode: true\nserver_mode: true\n\
+         edit_enabled: true\n---\n# July\n\n```ledgeline-report\nid: net\n```\n",
+    );
+    let server = TestServer::start_with_config_fn(&repo, config_fn).await;
+    server.wait_for_scan().await;
+    let local = format!("127.0.0.1:{}", server.port);
+    let html = server
+        .client
+        .get(server.url("/july/"))
+        .header("Host", host.unwrap_or(&local))
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    let on = html.contains("\"reportUpdate\": true,");
+    assert_ne!(on, html.contains("\"reportUpdate\": false,"), "one flag");
+    on
+}
+
+#[tokio::test]
+async fn test_report_update_is_offered_only_by_an_editing_app_window() {
+    let offered = |gui: bool, edit: bool, found: bool| {
+        move |config: &mut mbr::server::ServerConfig| {
+            config.gui_mode = gui;
+            config.edit_enabled = edit;
+            config.report_updates.offer(found);
+        }
+    };
+    assert!(page_offers_report_update(None, offered(true, true, true)).await);
+    for (gui, edit, found) in [
+        (false, true, true),
+        (true, false, true),
+        (true, true, false),
+        (false, false, false),
+    ] {
+        assert!(
+            !page_offers_report_update(None, offered(gui, edit, found)).await,
+            "window: {gui}, editing: {edit}, tool found: {found}"
+        );
+    }
+    // A reader who may not write does not get it either.
+    let elsewhere = Some("avalon.example.ts.net:5201");
+    assert!(!page_offers_report_update(elsewhere, offered(true, true, true)).await);
+}
+
+#[test]
+fn test_report_update_is_off_for_every_other_server() {
+    // `mbr -s`, and a host app: nothing in a configuration can turn it on.
+    let config = mbr::server::ServerConfig::from(&mbr::Config::default());
+    assert!(!config.report_updates.offered());
+}
+
+#[tokio::test]
+async fn test_a_note_lock_outlives_a_configuration_reload() {
+    // The app window holds it while another program rewrites the note; a
+    // `.mbr/config.toml` saved meanwhile must not hand out a second one.
+    use mbr::live::{LiveServer, ReloadOutcome};
+    let repo = TestRepo::new();
+    repo.create_markdown("note.md", "# Note\n");
+    let root = repo.path().to_path_buf();
+    let themed = |theme: &str| mbr::Config {
+        root_dir: root.clone(),
+        theme: theme.to_string(),
+        ..Default::default()
+    };
+    let next = themed("amber");
+    let live = LiveServer::init(
+        themed("default"),
+        false,
+        std::sync::Arc::new(move || Ok(next.clone())),
+    )
+    .unwrap();
+    let note = root.canonicalize().unwrap().join("note.md");
+    let before = live.current();
+    let path = note.clone();
+    let held = tokio::task::spawn_blocking(move || before.lock_note_blocking(&path))
+        .await
+        .unwrap();
+    assert!(matches!(live.reload().await, ReloadOutcome::Applied));
+
+    let after = live.current();
+    let mut second = tokio::task::spawn_blocking(move || drop(after.lock_note_blocking(&note)));
+    let early = tokio::time::timeout(Duration::from_millis(200), &mut second).await;
+    assert!(early.is_err(), "locked twice across the reload");
+    drop(held);
+    second.await.unwrap();
 }
 
 #[tokio::test]

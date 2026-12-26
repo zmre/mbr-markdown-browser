@@ -102,6 +102,7 @@ import {
   type ConcentricChange,
   type ConcentricState,
 } from './concentric.js'
+import { isDialogOpen } from '../dialog.js'
 import { offerReload } from '../stale-note.js'
 import { ICON_SM, icon, iconArrowLeftRight, iconChevronLeft, iconChevronRight, iconFunnel, iconX } from '../icons.js'
 import { fitFace } from './fit.js'
@@ -584,7 +585,8 @@ export class MbrFlashcardDeckElement extends LitElement {
         // The note changed somewhere else: the cards on screen may no longer
         // be the ones in the file. Offer the reload that fixes it; declined,
         // the session carries on read-only as above.
-        if (outcome.kind === 'conflict' && offerReload(outcome.message)) return
+        if (outcome.kind === 'conflict' && (await offerReload(outcome.message))) return
+        if (!this.isConnected) return
         if (stale) return
         // Spaced repetition keeps the card so the rating can be retried.
         // Concentric keeps going with this rating, session-only — it never
@@ -853,6 +855,8 @@ export class MbrFlashcardDeckElement extends LitElement {
     // Esc = close the bar, Tab between its controls), so a key aimed there
     // is left entirely alone.
     if (e.composedPath().some((node) => node instanceof Element && node.localName === FIND_BAR_TAG)) return
+    // So does a dialog over it (`dialog.ts`), which stops the keys itself.
+    if (isDialogOpen()) return
     // Nothing behind an open deck reacts to the keyboard (see the class doc).
     // Stopping propagation leaves default actions alone: Space still toggles a
     // focused checkbox, digits still reach the Cards box.

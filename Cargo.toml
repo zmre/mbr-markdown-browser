@@ -135,8 +135,9 @@ tempfile = "3.27"
 tera = { version = "2.4", features = ["preserve_order", "fast"] }
 thiserror = "2.0"
 tokio = { version = "1.53", features = ["rt-multi-thread", "macros", "sync", "time", "net", "fs", "io-util"] }
-# Writing the update check's `[updates]` table into the user's global config
-# with comments and other keys kept (`update-check` feature). The version
+# Writing the app's own tables into the user's global config with comments and
+# other keys kept: the update check's `[updates]` (`update-check` feature) and
+# the approved folders of `[ledgeline_reporter]` (`gui`). The version
 # figment's `toml` 0.8 already brings in, with its default features, so it adds
 # no crate.
 toml_edit = "0.22"
@@ -175,6 +176,10 @@ objc2-web-kit = { version = "0.3.2", default-features = false }
 # (`STATUS_ENTRYPOINT_NOT_FOUND`), for every invocation, not just the ones
 # that show the dialog. See `open_picker.rs`'s module doc comment.
 rfd = "0.18"
+# `report_update` (Unix): stopping a program mbr started together with anything
+# that program started (`kill_process_group`), without `unsafe`. Already in the
+# tree at this version, so naming it adds no crate.
+rustix = { version = "1.1", default-features = false, features = ["process", "std"] }
 # EMBEDDING CONTRACT: wry and tao (`wry` below) are part of this library's
 # public API. A host application exports PDFs with
 # `pdf_export::ExportSession::start(&EventLoopWindowTarget<T>, …)`, passing a
@@ -264,6 +269,8 @@ gui = [
     "dep:tao",
     "dep:muda",
     "dep:rfd",
+    "dep:rustix",
+    "dep:toml_edit",
     "dep:image",
     "dep:objc2",
     "dep:objc2-app-kit",
@@ -426,6 +433,10 @@ windows-sys = { workspace = true, features = [
 # staticlib) builds no clap. Apple-only like the rest of UniFFI.
 [target.'cfg(target_vendor = "apple")'.dependencies]
 uniffi = { workspace = true, features = ["cli"], optional = true }
+
+[target.'cfg(unix)'.dependencies]
+# `report_update`: see the workspace entry.
+rustix = { workspace = true, optional = true }
 
 # The integration tests and benches name these directly; before the workspace
 # split they were this crate's own dependencies.

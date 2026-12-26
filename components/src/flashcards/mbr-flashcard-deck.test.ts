@@ -10,6 +10,8 @@ import {
 import { DECK_STYLE_ID } from './styles.js'
 import { SECTIONED_DECK_HTML, installDeckPage } from './test-fixtures.js'
 import type { ReviewOutcome, ReviewRecorder, ReviewTarget } from './types.js'
+import { isDialogOpen } from '../dialog.js'
+import { answerDialog, dialogMessage } from '../dialog.test-support.js'
 
 let deck: MbrFlashcardDeckElement
 
@@ -271,16 +273,18 @@ describe('spaced repetition', () => {
 
   it('stops writing after a conflict and says so', async () => {
     reply = { ok: false, kind: 'conflict', message: 'This note changed on disk — reload to continue reviewing.' }
-    const confirmMock = vi.fn(() => false)
-    window.confirm = confirmMock
     await mountSrs()
     await key(' ')
     await key('3')
     await vi.waitFor(() => expect(deck.querySelector('.mbr-fc-banner')).not.toBeNull())
     await deck.updateComplete
     expect(deck.querySelector('.mbr-fc-banner')!.textContent).toContain('changed on disk')
-    // The reload was offered (and declined here).
-    expect(confirmMock).toHaveBeenCalledOnce()
+    // The reload is offered, and the deck's own keys wait for the answer.
+    expect(dialogMessage()).toContain('changed on disk')
+    await key(' ')
+    expect(isFlipped()).toBe(true)
+    await answerDialog('Not now')
+    await deck.updateComplete
     expect(deck.querySelector('.mbr-fc-ratings')).toBeNull()
     // Read-only from here: Space now moves on.
     await key(' ')
@@ -289,8 +293,6 @@ describe('spaced repetition', () => {
 
   it('stops writing for a note it cannot write to, without offering a reload', async () => {
     reply = { ok: false, kind: 'unwritable', message: 'This note uses old Mac (CR-only) line endings.' }
-    const confirmMock = vi.fn(() => true)
-    window.confirm = confirmMock
     await mountSrs()
     await key(' ')
     await key('3')
@@ -298,7 +300,7 @@ describe('spaced repetition', () => {
     await deck.updateComplete
     expect(deck.querySelector('.mbr-fc-banner')!.textContent).toContain('line endings')
     // A reload cannot fix the note's line endings, so none is offered.
-    expect(confirmMock).not.toHaveBeenCalled()
+    expect(isDialogOpen()).toBe(false)
     expect(deck.querySelector('.mbr-fc-ratings')).toBeNull()
     await key(' ')
     expect(isFlipped()).toBe(false)
@@ -443,11 +445,11 @@ describe('concentric mode', () => {
 
   it('carries on session-only after a conflict, keeping the notice', async () => {
     reply = { ok: false, kind: 'conflict', message: 'This note changed on disk — reload to continue reviewing.' }
-    window.confirm = vi.fn(() => false)
     await mount({ html: SECTIONED_DECK_HTML, recorder })
     await select('concentric')
     await rate('3')
     await vi.waitFor(() => expect(deck.querySelector('.mbr-fc-banner')).not.toBeNull())
+    await answerDialog('Not now')
     await deck.updateComplete
     expect(isFlipped()).toBe(false)
     await rate('3')

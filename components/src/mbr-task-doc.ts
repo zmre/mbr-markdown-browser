@@ -42,6 +42,7 @@ import { LitElement, nothing } from 'lit'
 import { customElement } from 'lit/decorators.js'
 import { waitForDom } from './dynamic-loader.js'
 import { isEditEnabled } from './shared.js'
+import { alertDialog, isDialogOpen } from './dialog.js'
 import { offerReload } from './stale-note.js'
 import { syncDoneChip } from './task-chips.js'
 import {
@@ -281,21 +282,21 @@ export class MbrTaskDocElement extends LitElement {
   }
 
   /**
-   * Surface a failure. `alert` rather than a toast component on purpose: this
+   * Surface a failure. A dialog rather than a toast on purpose: this
    * fires only when a write was refused, which on a local server means a real
    * misconfiguration the user needs to see rather than dismiss.
    *
    * A conflict is different: the note changed somewhere else (another device,
    * another editor) since this page was rendered, so every checkbox on it may
    * name the wrong line. The fix is a reload, so that is what is offered.
+   *
+   * One dialog for several quick clicks that all failed: they failed for the
+   * same reason, and every box is already back to what it was.
    */
   private _report(failure: Extract<TaskToggleOutcome, { ok: false }>): void {
     console.warn('Task toggle failed:', failure.message)
-    if (failure.kind === 'conflict') {
-      offerReload(failure.message)
-    } else {
-      window.alert(failure.message)
-    }
+    if (isDialogOpen()) return
+    void (failure.kind === 'conflict' ? offerReload(failure.message) : alertDialog(failure.message))
   }
 
   override render() {

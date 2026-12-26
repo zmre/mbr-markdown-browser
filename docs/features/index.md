@@ -44,6 +44,12 @@ no syntax beyond ordinary markdown and a line of frontmatter.
 | [Copying Text and Pages](copying/) | Copy a selection or the whole note as its markdown source or as rich text, without mbr's buttons and markers |
 | [PDF Export](pdf-export/) | Save a note as a PDF as mbr renders it: File → Save as PDF…, or `mbr --pdf` in a script |
 
+## With other programs
+
+| Feature | What it is |
+|---------|------------|
+| [Updating Ledgeline Reports](report-updates/) | A button on Ledgeline reports that refreshes their charts and tables with `ledgeline-reporter`, if you have it |
+
 ## The app itself
 
 | Feature | What it is |
@@ -67,6 +73,7 @@ no syntax beyond ordinary markdown and a line of frontmatter.
 | Review notes | ✓ | ✓ | | with a keyboard | |
 | Copy markdown / rich | ✓ (and the Edit menu) | ✓ (markdown with `--edit`, else text) | ✓ (text, not markdown) | ✓ | |
 | PDF export | ✓ (File → Save as PDF…; also `mbr --pdf`) | | | | |
+| Updating Ledgeline reports | ✓ (editing on, `ledgeline-reporter` installed) | | | | |
 | Update check | ✓ (opt-in; not in Nix installs) | ✓ (once turned on; prints one line) | | | |
 
 The modes themselves are described in [Modes of Operation](../modes/).

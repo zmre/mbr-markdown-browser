@@ -144,6 +144,9 @@ pub fn populate_inbound_index(repo: &Repo, index: &InboundIndex, cfg: &BacklinkI
 
     let page_count = pages.len();
     let started = Instant::now();
+    // A rebuild (after a rescan) starts from an index that is still queryable
+    // and may hold links from pages that are gone.
+    index.retain_pages(&pages.iter().map(|(_, url)| url.as_str()).collect());
 
     pages.par_iter().for_each(|(path, url_path)| {
         index_page_links(repo, index, cfg, path, url_path);
@@ -162,6 +165,9 @@ pub fn populate_inbound_index(repo: &Repo, index: &InboundIndex, cfg: &BacklinkI
 /// file by file: the repository's maps ([`Repo::invalidate_file`]), the tag,
 /// relationship and wikilink indexes, and — once it is built — the backlink
 /// index, for the pages that changed.
+///
+/// Each event is taken at its word. Events from a watcher are not that exact
+/// (a rename, a folder): pass them through [`Repo::resolve_changes`] first.
 ///
 /// `on_file` is called after each file's [`Repo::invalidate_file`], for an
 /// index the caller keeps beside these (the server's task index).
@@ -229,6 +235,9 @@ pub fn apply_file_changes(
     if !inbound_index.is_ready() {
         return;
     }
+    // Removals first: a renamed note can keep its URL (`a.markdown` to `a.md`,
+    // `a.md` to `a/index.md`), and must not lose the links just recorded.
+    index_targets.sort_by_key(|(_, _, is_delete)| !is_delete);
     for (abs_path, known_url, is_delete) in &index_targets {
         if !cfg.is_markdown(abs_path) {
             continue;

@@ -32,6 +32,7 @@ import { LitElement, css, html, nothing, type PropertyValues, type TemplateResul
 import { customElement, property, state } from 'lit/decorators.js'
 import { positionAnchored } from '../anchored-popover.js'
 import { ICON_BUTTON_CSS, KBD_CSS } from '../controls.js'
+import { isDialogOpen } from '../dialog.js'
 import {
   ICON_SM,
   icon,
@@ -796,7 +797,8 @@ export class MbrCalendarOverlayElement extends LitElement {
   }
 
   private _onKeydown = (e: KeyboardEvent): void => {
-    if (!this.open) return
+    // A dialog over the calendar (`dialog.ts`) stops the keys itself.
+    if (!this.open || isDialogOpen()) return
     // Every key stops here, so the page's own shortcuts never see one; only
     // handled keys lose their default action.
     e.stopPropagation()
