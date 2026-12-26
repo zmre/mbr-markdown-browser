@@ -2169,6 +2169,8 @@ mbr-outside-link .mbr-outside-actions button {
 .mbr-review-popover {
   position: fixed;
   z-index: 1000;
+  /* Room for "Really delete?" and Cancel under a two-word note. */
+  min-width: 13rem;
   max-width: min(380px, 90vw);
   max-height: 50vh;
   overflow-y: auto;
@@ -2253,7 +2255,16 @@ mbr-outside-link .mbr-outside-actions button {
 }
 
 .mbr-review-popover-actions button:hover {
-  background: var(--pico-secondary-background, rgba(0, 0, 0, 0.05));
+  background: var(--mbr-control-hover-bg, rgba(127, 127, 127, 0.12));
+}
+
+.mbr-review-popover-actions button.danger {
+  color: var(--mbr-review-issue-color, #c62828);
+  border-color: currentColor;
+}
+
+.mbr-review-popover-actions button.danger:hover {
+  background: color-mix(in srgb, var(--mbr-review-issue-color, #c62828) 12%, transparent);
 }
 
 /* ==================== Footnotes (GitHub-Flavored Markdown) ==================== */

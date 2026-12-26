@@ -9,6 +9,7 @@ import {
   staleKindForWrite,
   staleNoteMessage,
 } from './stale-note.js'
+import { answerDialog, dialogMessage } from './dialog.test-support.js'
 
 describe('staleKindForRead', () => {
   it.each([
@@ -48,30 +49,28 @@ describe('staleNoteMessage', () => {
 })
 
 describe('offerReload', () => {
-  it('asks with the statement and the question, and reloads on yes', () => {
-    const confirm = vi.fn(() => true)
+  it('asks with the statement and the question, and reloads on yes', async () => {
+    const confirm = vi.fn(async () => true)
     const reload = vi.fn()
-    expect(offerReload('It moved.', { confirm, reload })).toBe(true)
+    expect(await offerReload('It moved.', { confirm, reload })).toBe(true)
     expect(confirm).toHaveBeenCalledWith(`It moved. ${RELOAD_QUESTION}`)
     expect(reload).toHaveBeenCalledOnce()
   })
 
-  it('does nothing on no', () => {
+  it('does nothing on no', async () => {
     const reload = vi.fn()
-    expect(offerReload(undefined, { confirm: () => false, reload })).toBe(false)
+    expect(await offerReload(undefined, { confirm: async () => false, reload })).toBe(false)
     expect(reload).not.toHaveBeenCalled()
   })
 
-  it("defaults to the changed-note statement and the page's own confirm", () => {
-    const confirm = vi.fn(() => false)
-    const original = window.confirm
-    window.confirm = confirm
-    try {
-      expect(offerReload()).toBe(false)
-      expect(confirm).toHaveBeenCalledWith(`${NOTE_CHANGED_MESSAGE} ${RELOAD_QUESTION}`)
-    } finally {
-      window.confirm = original
-    }
+  it("defaults to the changed-note statement and mbr's own dialog", async () => {
+    const reload = vi.fn()
+    const offered = offerReload(undefined, { reload })
+    expect(dialogMessage()).toBe(`${NOTE_CHANGED_MESSAGE} ${RELOAD_QUESTION}`)
+    expect(reload).not.toHaveBeenCalled()
+    await answerDialog('Reload')
+    expect(await offered).toBe(true)
+    expect(reload).toHaveBeenCalledOnce()
   })
 })
 

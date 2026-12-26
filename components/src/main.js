@@ -50,6 +50,8 @@ export * from './mbr-katex.ts';
 export * from './mbr-slides.ts';
 // Trigger + reading-view history summaries; the deck lives in mbr-flashcards.min.js.
 export * from './mbr-flashcards.ts';
+// "Update charts and tables" on Ledgeline reports, in mbr's own window only.
+export * from './mbr-report.ts';
 // Trigger, docked column and floating button; the companion lives in mbr-calendar.min.js.
 export * from './mbr-calendar.ts';
 // 404 pages: tiny trigger; the matcher and renderer live in mbr-not-found.min.js.

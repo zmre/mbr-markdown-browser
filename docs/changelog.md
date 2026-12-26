@@ -14,9 +14,28 @@ releases page.
 
 ## Unreleased
 
+### Upgrading
+
+- **Apps that embed mbr:** `ServerConfig` gained `report_updates`, so code that builds it field by field must add it (`Default::default()`, which leaves the new button off). See [Embedding mbr in an App](reference/embedding.md). ([#423](https://github.com/zmre/mbr-markdown-browser/pull/423))
+
+### New
+
+- **Copy or clear just this file's review notes.** The review list (`R`) now has two tabs, **This file** and **All files**, and opens on the file you are reading. **Copy** (`c`), **Clear** and the list all work on the tab you are looking at, so `R` then `c` copies this file's notes, and `a` switches to all of them. In **All files**, each file also has a copy button of its own. See [The review panel](features/review.md#the-review-panel). ([#423](https://github.com/zmre/mbr-markdown-browser/pull/423))
+- **Clean up review notes on files that no longer exist.** When notes are left on deleted or renamed files, **All files** marks those files and offers to delete the notes together, after listing the files. See [Notes on files that no longer exist](features/review.md#notes-on-files-that-no-longer-exist). ([#423](https://github.com/zmre/mbr-markdown-browser/pull/423))
+- **Update a Ledgeline report from mbr.** On a `type: report` note with `ledgeline-report` blocks, the app window shows a refresh button in the header. It runs [Ledgeline Reporter](https://github.com/zmre/ledgeline) on the note and shows the new charts and tables. It appears when editing is on and mbr finds `ledgeline-reporter`; a dialog asks before the first run in each folder. The app only: `mbr -s` and static sites never start another program. See [Updating Ledgeline Reports](features/report-updates.md). ([#423](https://github.com/zmre/mbr-markdown-browser/pull/423))
+
 ### Changed
 
 - **An additional permission for app stores.** mbr stays GPL-3.0-or-later, and now adds a permission under the license's section 7: anyone, forks included, may distribute it through an app store whose terms the GPL alone wouldn't allow, as long as the source of each version they ship stays available under the GPL outside the store. Contributions come in under the same terms, with a `Signed-off-by:` line. The README's License section said MIT, left over from before the move to the GPL; it now says GPL-3.0-or-later. See [APP_STORE_PERMISSION.md](https://github.com/zmre/mbr-markdown-browser/blob/main/APP_STORE_PERMISSION.md) and [CONTRIBUTING.md](https://github.com/zmre/mbr-markdown-browser/blob/main/CONTRIBUTING.md).
+
+### Fixed
+
+- Renaming a note, a folder or an attachment while mbr is running, or moving one out of the repository (to the Trash, for example), now removes the old path from the sidebar, search, backlinks, tags, tasks and the calendar. The old entry used to stay until mbr was restarted, although its page already returned 404, and the notes in a renamed or moved folder didn't show up under their new path. ([#423](https://github.com/zmre/mbr-markdown-browser/pull/423))
+- Mac app: **Delete** in a review note's popover did nothing. It relied on a browser confirmation box, which the app never shows. The popover now asks in place. See [Review Notes](features/review.md). ([#423](https://github.com/zmre/mbr-markdown-browser/pull/423))
+- Mac app: messages that used the browser's own boxes never appeared: a checkbox or flashcard review that could not be saved because the note had changed on disk, a failed new note, and the question before a save that has to rewrite the whole note, which was silently answered "no". They are now mbr's own dialogs. ([#423](https://github.com/zmre/mbr-markdown-browser/pull/423))
+- A review note on a file whose name contains `#`, `?` or `%` now links to that file from the review list. ([#423](https://github.com/zmre/mbr-markdown-browser/pull/423))
+- After going **Back** or **Forward** to a page, the review list and its button could leave out notes written on the pages visited in between, until that page was reloaded. They now show them. ([#423](https://github.com/zmre/mbr-markdown-browser/pull/423))
+- A code fence with a hyphen in its name is now looked up by its whole name for highlighting. Only the part before the hyphen was used, so ```` ```ledgeline-report ```` was treated as `ledgeline`, and the page asked the CDN for a grammar that does not exist. Ledgeline queries are now left unhighlighted, with no request. See [Code Blocks](markdown/code.md#supported-languages). ([#423](https://github.com/zmre/mbr-markdown-browser/pull/423))
 
 ## 0.10.0
 

@@ -40,14 +40,31 @@ import {
   subscribe,
 } from './review-store.js'
 import { anchorFromSelection, lineOfOffset, reviewRoot } from './review/anchor.js'
-import { indexFileOf, knownUrlPaths, resolveFileUrlPath } from './review/file-url.js'
+import {
+  encodeUrlPath,
+  indexFileOf,
+  listedPages,
+  probeUrls,
+  resolveFileUrlPath,
+  type ListedPages,
+} from './review/file-url.js'
+import { findMissingFiles } from './review/missing-files.js'
 import { ReviewMarkerLayer, markerAnchorFromHash, markerId, type PassageHover } from './review/markers.js'
 import { displayQuote } from './review/note-model.js'
 import { nextAnchorState } from './review/reanchor.js'
 import { buildTextIndex } from './find-in-page.js'
-import { DEFAULT_NOTE_TYPE, typeDef, type NoteAnchor, type NoteType, type ReviewNote } from './review/types.js'
+import {
+  DEFAULT_NOTE_TYPE,
+  typeDef,
+  type MissingFileFinder,
+  type NoteAnchor,
+  type NoteType,
+  type ReviewNote,
+} from './review/types.js'
 import { SLIDES_STATE_EVENT, isPresenterPane } from './mbr-slides.js'
 import { registerSelectionAction } from './mbr-selection-actions.ts'
+import { isEmbeddedPage } from './fab.ts'
+import { showToast } from './toast.ts'
 
 declare global {
   interface HTMLElementTagNameMap {
@@ -88,6 +105,15 @@ function loadReviewChunk(): Promise<boolean> {
   return reviewChunkPromise
 }
 
+/** A button on the in-document note card, which is plain DOM. */
+function cardButton(label: string, onClick: (e: MouseEvent) => void): HTMLButtonElement {
+  const button = document.createElement('button')
+  button.type = 'button'
+  button.textContent = label
+  button.addEventListener('click', onClick)
+  return button
+}
+
 @customElement('mbr-review')
 export class MbrReviewElement extends LitElement implements MbrOverlay {
   @state() private _panelOpen = false
@@ -124,13 +150,18 @@ export class MbrReviewElement extends LitElement implements MbrOverlay {
   private _unsubscribeStore: (() => void) | null = null
   private _unsubscribeNav: (() => void) | null = null
   private _unregisterAction: (() => void) | null = null
-  private _urlPaths: ReadonlySet<string> = new Set()
+  /** The notes `site.json` lists. State, because {@link _canTellMissing} reads it. */
+  @state() private _listed: ListedPages = new Map()
   private _indexFile = 'index.md'
   /** Marker whose card was opened by a click, and so stays up. */
   private _pinnedMarker: HTMLElement | null = null
   /** Set while Esc returns focus to a marker, so the card does not reopen. */
   private _suppressActivate = false
   private _popover: HTMLDivElement | null = null
+  /** Marker the card on screen belongs to, pinned or not; null over a passage. */
+  private _cardMarker: HTMLElement | null = null
+  /** The card's "Really delete?" step, while it is showing. */
+  private _armed: { actions: HTMLElement; disarm: () => void } | null = null
   private _hideTimer: number | undefined
   /** True while the card on screen is a hover over a washed passage. */
   private _passageCard = false
@@ -163,7 +194,7 @@ export class MbrReviewElement extends LitElement implements MbrOverlay {
     this._unsubscribeStore = subscribe(() => this._onStoreChanged())
     this._unsubscribeNav = subscribeSiteNav((navState) => {
       if (!navState.data) return
-      this._urlPaths = knownUrlPaths(navState.data)
+      this._listed = listedPages(navState.data)
       this._indexFile = indexFileOf(navState.data)
     })
 
@@ -263,6 +294,12 @@ export class MbrReviewElement extends LitElement implements MbrOverlay {
    * uses for `f` and `F`.
    */
   private _handleKeydown = (e: KeyboardEvent): void => {
+    // Esc is "no" to "Really delete?", and leaves the card up.
+    if (e.key === 'Escape' && this._armed !== null) {
+      e.preventDefault()
+      this._armed.disarm()
+      return
+    }
     // Esc closes a pinned note card. Checked before every other guard: the
     // card can be open while a marker holds focus, and Esc must reach it.
     if (e.key === 'Escape' && this._pinnedPassage) {
@@ -383,6 +420,7 @@ export class MbrReviewElement extends LitElement implements MbrOverlay {
 
   private async _openPanel(): Promise<void> {
     if (this._panelOpen || !isReviewEnabled()) return
+    this._hidePopover()
     this._panelOpen = true
     if (await this._ensureChunk()) return
     this._panelOpen = false
@@ -504,7 +542,29 @@ export class MbrReviewElement extends LitElement implements MbrOverlay {
   }
 
   private _resolveHref = (file: string): string | null => {
-    return resolveFileUrlPath(file, this._indexFile, this._urlPaths)
+    const path = resolveFileUrlPath(file, this._indexFile, this._listed)
+    return path === null ? null : encodeUrlPath(path)
+  }
+
+  private _findMissing: MissingFileFinder = (files, signal) =>
+    findMissingFiles(
+      files,
+      {
+        urlsFor: (file) => probeUrls(file, this._indexFile, this._listed),
+        fetch: (url, init) => fetch(url, init),
+      },
+      signal
+    )
+
+  /**
+   * Whether a 404 can mean "deleted". Not in the iOS app with a single file
+   * opened in place: only that file exists for mbr there, so every other one
+   * looks gone. Nothing on the page says which way the app was opened, but such
+   * a vault lists one note at most, so the check waits for a second one. A real
+   * vault of one note merely goes without the cleanup.
+   */
+  private get _canTellMissing(): boolean {
+    return !isEmbeddedPage() || this._listed.size > 1
   }
 
   /**
@@ -558,6 +618,9 @@ export class MbrReviewElement extends LitElement implements MbrOverlay {
   private _showPopover(notes: ReviewNote[], marker: HTMLElement, pinned = false): void {
     // A focus restored by Esc must not reopen what Esc closed.
     if (!pinned && this._suppressActivate) return
+    // Hovering another marker on the way to the button must not swap the card
+    // under a question that is still open.
+    if (!pinned && this._armed !== null) return
 
     if (pinned && this._pinnedMarker === marker) {
       this._hidePopover()
@@ -570,6 +633,7 @@ export class MbrReviewElement extends LitElement implements MbrOverlay {
 
     this._passageCard = false
     this._pinnedPassage = false
+    this._cardMarker = marker
     this._pinnedMarker = pinned ? marker : null
     if (!pinned) {
       marker.addEventListener('mouseleave', () => this._scheduleHide(), { once: true })
@@ -592,6 +656,7 @@ export class MbrReviewElement extends LitElement implements MbrOverlay {
     this._cancelHide()
     const popover = this._fillPopover(hover.notes, false)
     positionAt(hover.rect, popover)
+    this._cardMarker = null
     this._passageCard = true
   }
 
@@ -604,6 +669,7 @@ export class MbrReviewElement extends LitElement implements MbrOverlay {
     this._cancelHide()
     const popover = this._fillPopover(hover.notes, true)
     positionAt(hover.rect, popover)
+    this._cardMarker = null
     this._pinnedMarker = null
     this._passageCard = false
     this._pinnedPassage = true
@@ -615,18 +681,25 @@ export class MbrReviewElement extends LitElement implements MbrOverlay {
    */
   private _fillPopover(notes: ReviewNote[], pinned: boolean): HTMLDivElement {
     const popover = this._getPopover()
+    this._armed = null
     popover.replaceChildren(...notes.map((note) => this._popoverCard(note)))
     popover.classList.toggle('peek', !pinned)
     popover.style.display = 'block'
     return popover
   }
 
-  /** Dismiss a pinned card on a click anywhere outside it. */
+  /**
+   * Dismiss a pinned card on a click anywhere outside it. A click elsewhere in
+   * the card only backs out of "Really delete?".
+   */
   private _onDocumentPointerDown = (e: MouseEvent): void => {
     if (this._pinnedMarker === null && !this._pinnedPassage) return
     const path = e.composedPath()
     if (this._pinnedMarker !== null && path.includes(this._pinnedMarker)) return
-    if (this._popover && path.includes(this._popover)) return
+    if (this._popover && path.includes(this._popover)) {
+      if (this._armed !== null && !path.includes(this._armed.actions)) this._armed.disarm()
+      return
+    }
     this._hidePopover()
   }
 
@@ -652,30 +725,61 @@ export class MbrReviewElement extends LitElement implements MbrOverlay {
       card.appendChild(pre)
     }
 
-    const actions = document.createElement('div')
-    actions.className = 'mbr-review-popover-actions'
-    const edit = document.createElement('button')
-    edit.type = 'button'
-    edit.textContent = 'Edit'
-    edit.addEventListener('click', () => {
+    // No control is shown that cannot work: a store written by a newer mbr is
+    // read-only, here as in the panel.
+    if (isWritable()) {
+      const actions = document.createElement('div')
+      actions.className = 'mbr-review-popover-actions'
+      this._fillCardActions(actions, note)
+      card.appendChild(actions)
+    }
+    return card
+  }
+
+  /** The card's resting buttons. Returns Delete, for whoever wants to focus it. */
+  private _fillCardActions(actions: HTMLElement, note: ReviewNote): HTMLButtonElement {
+    const edit = cardButton('Edit', () => {
       this._hidePopover()
       void this._editNote(note)
     })
-    const del = document.createElement('button')
-    del.type = 'button'
-    del.textContent = 'Delete'
-    del.addEventListener('click', () => {
-      // One click, but the popover only appears on a deliberate hover or focus
-      // of a marker, and the note is recoverable from nowhere — so confirm.
-      if (window.confirm('Delete this review note?')) {
-        removeNote(note.id)
-        this._hidePopover()
-        this._redraw()
-      }
+    const del = cardButton('Delete', () => this._armDelete(actions, note))
+    actions.replaceChildren(edit, del)
+    return del
+  }
+
+  /**
+   * Swap the card's buttons for "Really delete?" and Cancel.
+   *
+   * In the card, as the panel does it, and not `window.confirm`: the Mac app's
+   * web view has no dialog for it and answers "no" by itself, which made Delete
+   * do nothing at all.
+   *
+   * The card is pinned for as long as the question is open, since a hover card
+   * would leave with the pointer. The focus goes to Cancel, so a stray Enter
+   * keeps the note.
+   */
+  private _armDelete(actions: HTMLElement, note: ReviewNote): void {
+    this._armed?.disarm()
+    this._cancelHide()
+    this._pinnedMarker = this._cardMarker
+    this._pinnedPassage = this._cardMarker === null
+    this._passageCard = false
+
+    const disarm = (): void => {
+      this._armed = null
+      this._fillCardActions(actions, note).focus()
+    }
+    const really = cardButton('Really delete?', (e) => {
+      // The second half of a double click on Delete, which can land here.
+      if (e.detail > 1) return
+      this._hidePopover()
+      if (!removeNote(note.id)) showToast('Could not delete the note. This browser refused the write.')
     })
-    actions.append(edit, del)
-    card.appendChild(actions)
-    return card
+    really.classList.add('danger')
+    const cancel = cardButton('Cancel', disarm)
+    actions.replaceChildren(really, cancel)
+    this._armed = { actions, disarm }
+    cancel.focus()
   }
 
   private _scheduleHide(): void {
@@ -693,6 +797,8 @@ export class MbrReviewElement extends LitElement implements MbrOverlay {
 
   private _hidePopover(): void {
     this._cancelHide()
+    this._armed = null
+    this._cardMarker = null
     this._pinnedMarker = null
     this._passageCard = false
     this._pinnedPassage = false
@@ -745,6 +851,7 @@ export class MbrReviewElement extends LitElement implements MbrOverlay {
               .resolveHref=${this._resolveHref}
               .readSource=${this._readSource}
               .currentFile=${this._file()}
+              .findMissing=${this._canTellMissing ? this._findMissing : null}
               @mbr-review-close=${() => this.close()}
               @mbr-review-edit=${this._onPanelEdit}
             ></mbr-review-panel>

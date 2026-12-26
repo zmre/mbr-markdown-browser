@@ -20,20 +20,29 @@
  * too). A copy button that silently does nothing there would lose the whole
  * review, so the same text is always available in a read-only textarea, which
  * a failed copy expands and selects.
+ *
+ * # One tab, one set of notes
+ *
+ * On a note's page the panel has two tabs, **This file** and **All files**.
+ * `_shown` is the selected tab's notes, and everything that acts on "the notes"
+ * reads it: the list, the focus row and the keyboard walk, Copy, Clear, the
+ * markdown box and the failed-copy text. Nothing outside the tab is ever copied
+ * or deleted from it.
  */
 import { LitElement, css, html, nothing, type PropertyValues, type TemplateResult } from 'lit'
 import { customElement, property, state } from 'lit/decorators.js'
 import { safeHref } from '../safe-href.ts'
 import { DISCLOSURE_CSS, ICON_BUTTON_CSS, KBD_CSS } from '../controls.ts'
-import { ICON_SM, icon, iconChevronRight, iconX } from '../icons.ts'
+import { ICON_SM, icon, iconCheck, iconChevronRight, iconCopy, iconX } from '../icons.ts'
 import { copyText } from './clipboard.ts'
 import { formatReview } from './export-format.ts'
 import './mbr-review-form.ts'
 import type { ReviewSaveDetail } from './mbr-review-form.ts'
 import { renderNoteCard } from './note-card.ts'
-import { groupByFile, sortNotes, type NoteGroup } from './note-order.ts'
+import { groupByFile, notesForFile, sortNotes, type NoteGroup } from './note-order.ts'
 import {
   REVIEW_ANCHOR_PREFIX,
+  type MissingFileFinder,
   type NoteAnchor,
   type NoteHrefResolver,
   type ReviewNote,
@@ -58,7 +67,42 @@ declare global {
  */
 
 /** How long the "Copied" confirmation stays up. */
-const COPIED_MS = 2000
+const COPIED_MS = 3000
+
+/** Which notes the panel shows and acts on. */
+type Scope = 'file' | 'all'
+
+/** The one-line message in the header. */
+interface Status {
+  kind: 'copied' | 'failed'
+  text: string
+  /** The file whose own copy button was pressed, or `null` for the header's. */
+  file: string | null
+}
+
+/**
+ * A deletion waiting for a yes. `notes` are the ones the question names, taken
+ * when it was asked: a note another window adds meanwhile is not among them and
+ * survives.
+ */
+interface Confirmation {
+  kind: 'clear' | 'missing'
+  notes: readonly ReviewNote[]
+}
+
+function plural(count: number, one: string): string {
+  return `${count} ${one}${count === 1 ? '' : 's'}`
+}
+
+function filesOf(notes: readonly ReviewNote[]): string[] {
+  return [...new Set(notes.map((note) => note.file))]
+}
+
+/** `guide.md`, or `5 files`. */
+function describeFiles(notes: readonly ReviewNote[]): string {
+  const files = filesOf(notes)
+  return files.length === 1 ? files[0].slice(files[0].lastIndexOf('/') + 1) : plural(files.length, 'file')
+}
 
 /** One walkable row: a file heading, or a note under it. */
 type ReviewRow =
@@ -126,29 +170,44 @@ export class MbrReviewPanelElement extends LitElement {
   @property({ attribute: false })
   currentFile: string | null = null
 
+  /**
+   * Finds the noted files that no longer exist, or `null` where that cannot be
+   * told, which leaves the cleanup out of the panel. Asked when the panel
+   * opens, when the page comes back from the back/forward cache, and right
+   * before deleting. Never on a note edit: each question is a page render.
+   */
+  @property({ attribute: false })
+  findMissing: MissingFileFinder | null = null
+
+  /** Every note in the store, sorted. {@link _shown} is the selected tab's. */
   @state() private _notes: readonly ReviewNote[] = []
+  @state() private _scope: Scope = 'all'
+  /** Noted files that no longer exist, as far as the last check could tell. */
+  @state() private _missing: ReadonlySet<string> = new Set()
   @state() private _focusRow = -1
   /** Id of the note showing its "Really delete?" step, or `null`. */
   @state() private _confirmingId: string | null = null
   /** The note being edited. Non-null exactly when the form is open. */
   @state() private _editing: ReviewNote | null = null
-  @state() private _copyState: 'idle' | 'copied' | 'failed' = 'idle'
+  @state() private _status: Status | null = null
 
   /**
-   * True once "Clear all" has been pressed and is waiting for confirmation.
+   * What a pressed "Clear" or "Delete…" is about to delete, until confirmed.
    *
-   * Two steps for the same reason a single note's delete has them: this is the
-   * one control in the product that can destroy a whole review, and there is no
-   * undo — the notes live only in this browser's localStorage.
+   * Two steps for the same reason a single note's delete has them: these are
+   * the only controls that can destroy a whole review, and there is no undo,
+   * since the notes live only in this browser's localStorage.
    */
-  @state() private _confirmingClear = false
-
-  /** A clear that the store refused (a newer mbr's envelope, or disabled storage). */
-  @state() private _clearFailed = false
+  @state() private _confirm: Confirmation | null = null
+  /** Set while the files are checked again after "Delete" was confirmed. */
+  @state() private _recheck: AbortController | null = null
   @state() private _showMarkdown = false
+  /** The text of a failed single-file copy, shown instead of the whole tab's. */
+  @state() private _failedCopy: string | null = null
 
   private _unsubscribe: (() => void) | null = null
-  private _copyTimeout: number | null = null
+  private _statusTimeout: number | null = null
+  private _openCheck: AbortController | null = null
 
   override connectedCallback() {
     super.connectedCallback()
@@ -158,12 +217,12 @@ export class MbrReviewPanelElement extends LitElement {
   override disconnectedCallback() {
     super.disconnectedCallback()
     document.removeEventListener('keydown', this._handleKeydown)
+    window.removeEventListener('pageshow', this._onPageShow)
     this._unsubscribe?.()
     this._unsubscribe = null
-    if (this._copyTimeout !== null) {
-      clearTimeout(this._copyTimeout)
-      this._copyTimeout = null
-    }
+    this._setStatus(null)
+    this._openCheck?.abort()
+    this._recheck?.abort()
   }
 
   /**
@@ -174,10 +233,32 @@ export class MbrReviewPanelElement extends LitElement {
    * on the first update for the store the trigger set before `appendChild`.
    */
   override updated(changed: PropertyValues) {
-    if (!changed.has('store')) return
-    this._unsubscribe?.()
-    this._unsubscribe = this.store?.subscribe(() => this._refresh()) ?? null
-    this._refresh()
+    if (changed.has('store')) {
+      this._unsubscribe?.()
+      this._unsubscribe = this.store?.subscribe(() => this._refresh()) ?? null
+      // After `subscribe`, so the store's own `pageshow` listener runs first
+      // and the files asked about are those of the notes it has just re-read.
+      window.addEventListener('pageshow', this._onPageShow)
+      this._refresh()
+      this._scope = this._here.length > 0 ? 'file' : 'all'
+    }
+    if (changed.has('store') || changed.has('findMissing')) void this._checkFiles()
+  }
+
+  /** Left open while the reader was on other pages, where files may have gone. */
+  private _onPageShow = (e: PageTransitionEvent) => {
+    if (e.persisted) void this._checkFiles()
+  }
+
+  /** Ask which noted files are gone. Nothing waits for it. */
+  private async _checkFiles(): Promise<void> {
+    this._openCheck?.abort()
+    this._missing = new Set()
+    if (this.findMissing === null || this._notes.length === 0) return
+    const check = new AbortController()
+    this._openCheck = check
+    const missing = await this.findMissing(filesOf(this._notes), check.signal)
+    if (!check.signal.aborted) this._missing = missing
   }
 
   /**
@@ -188,15 +269,16 @@ export class MbrReviewPanelElement extends LitElement {
    * when a write is refused (a read-only store) or coerced.
    */
   private _refresh() {
+    const had = this._here.length
     this._notes = sortNotes(this.store?.all() ?? [])
+    // The last note on this page is gone, so its tab has nothing left to say.
+    if (this._scope === 'file' && had > 0 && this._here.length === 0) this._selectScope('all')
     // An armed delete refers to a note that may no longer be there, and a
-    // confirmation left over from a previous list would be aimed at whatever
-    // took its place.
+    // question about "all 7 notes" must never survive the list changing under
+    // it. One already answered yes is past asking: its notes are fixed.
     this._confirmingId = null
-    // Same reasoning for the clear-all confirm: another window may have
-    // emptied the store while this one sat armed, and a confirm describing
-    // "all 7 notes" must never survive the list changing under it.
-    this._confirmingClear = false
+    if (this._recheck === null) this._confirm = null
+    this._failedCopy = null
     if (this._focusRow >= this._rows.length) this._focusRow = this._rows.length - 1
   }
 
@@ -204,8 +286,28 @@ export class MbrReviewPanelElement extends LitElement {
     return this.store?.writable() ?? false
   }
 
+  /** The notes on the page the panel was opened from. */
+  private get _here(): readonly ReviewNote[] {
+    return this.currentFile === null ? [] : notesForFile(this._notes, this.currentFile)
+  }
+
+  /** The selected tab's notes: what is listed, copied and cleared. */
+  private get _shown(): readonly ReviewNote[] {
+    return this._scope === 'file' ? this._here : this._notes
+  }
+
+  /** Whether there is a choice to offer: a note's page, and notes somewhere. */
+  private get _hasTabs(): boolean {
+    return this.currentFile !== null && this._notes.length > 0
+  }
+
+  /** The notes on files that no longer exist. */
+  private get _missingNotes(): readonly ReviewNote[] {
+    return this._notes.filter((note) => this._missing.has(note.file))
+  }
+
   private get _groups(): NoteGroup[] {
-    return groupByFile(this._notes)
+    return groupByFile(this._shown)
   }
 
   private get _rows(): ReviewRow[] {
@@ -222,9 +324,9 @@ export class MbrReviewPanelElement extends LitElement {
     return this._noteAt(this._rows[this._focusRow])
   }
 
-  /** The whole export, in the order the panel shows. */
+  /** The export, in the order the panel shows. */
   private get _markdown(): string {
-    return formatReview(this._notes)
+    return this._failedCopy ?? formatReview(this._shown)
   }
 
   /**
@@ -235,6 +337,7 @@ export class MbrReviewPanelElement extends LitElement {
    * The card renders the location as plain text rather than a dead link.
    */
   private _hrefFor(note: ReviewNote): string | null {
+    if (this._missing.has(note.file)) return null
     const base = this.resolveHref(note.file)
     if (base === null) return null
     return safeHref(`${base}#${REVIEW_ANCHOR_PREFIX}${note.id}`)
@@ -318,33 +421,129 @@ export class MbrReviewPanelElement extends LitElement {
     this._refresh()
   }
 
+  /** Show a tab. Anything armed was about the other one, so it is called off. */
+  private _selectScope(scope: Scope) {
+    if (scope === this._scope) return
+    this._scope = scope
+    this._focusRow = -1
+    this._confirmingId = null
+    this._failedCopy = null
+    this._cancelConfirm()
+    this._setStatus(null)
+  }
+
+  private _setStatus(status: Status | null) {
+    if (this._statusTimeout !== null) clearTimeout(this._statusTimeout)
+    this._statusTimeout = null
+    this._status = status
+    if (status?.kind !== 'copied') return
+    this._statusTimeout = window.setTimeout(() => this._setStatus(null), COPIED_MS)
+  }
+
   /**
-   * Copy the export.
+   * Copy `notes`: the selected tab's, or one `file`'s from its heading.
    *
    * A failure is not reported as an error and then dropped: it expands the
    * markdown box and selects it, so the very next keystroke a user would try
    * (`⌘/Ctrl+C`) does the right thing.
    */
-  private async _copy(): Promise<void> {
-    const ok = await copyText(this._markdown)
-    if (this._copyTimeout !== null) {
-      clearTimeout(this._copyTimeout)
-      this._copyTimeout = null
-    }
-    if (!ok) {
-      this._copyState = 'failed'
-      this._showMarkdown = true
-      await this.updateComplete
-      const area = this.shadowRoot?.querySelector<HTMLTextAreaElement>('#review-markdown')
-      area?.focus()
-      area?.select()
+  private async _copy(notes = this._shown, file: string | null = null): Promise<void> {
+    if (notes.length === 0) return
+    const text = formatReview(notes)
+    this._failedCopy = null
+    if (await copyText(text)) {
+      const from = describeFiles(notes)
+      this._setStatus({ kind: 'copied', text: `Copied ${plural(notes.length, 'note')} from ${from}`, file })
       return
     }
-    this._copyState = 'copied'
-    this._copyTimeout = window.setTimeout(() => {
-      this._copyTimeout = null
-      this._copyState = 'idle'
-    }, COPIED_MS)
+    this._setStatus({ kind: 'failed', text: 'Copy failed. Select the text below and press ⌘/Ctrl+C.', file })
+    this._failedCopy = file === null ? null : text
+    this._showMarkdown = true
+    await this.updateComplete
+    const area = this.shadowRoot?.querySelector<HTMLTextAreaElement>('#review-markdown')
+    area?.focus()
+    area?.select()
+  }
+
+  // ========================================
+  // Deleting several notes
+  // ========================================
+
+  /**
+   * Ask before deleting `notes`, in the panel rather than with a dialog.
+   *
+   * The focus goes to Cancel, so a stray Enter keeps the notes.
+   */
+  private _ask(kind: Confirmation['kind'], notes: readonly ReviewNote[]) {
+    this._cancelConfirm()
+    this._setStatus(null)
+    this._confirm = { kind, notes }
+    void this._focusOn('.confirm .cancel')
+  }
+
+  /** Call the question off, and any check it had already started. */
+  private _cancelConfirm() {
+    this._recheck?.abort()
+    this._recheck = null
+    this._confirm = null
+  }
+
+  /** The reader said no: put the focus back on the button that asked. */
+  private _declineConfirm() {
+    const opener = this._confirm?.kind === 'missing' ? '.missing-delete' : '.clear'
+    this._cancelConfirm()
+    void this._focusOn(opener)
+  }
+
+  private async _focusOn(selector: string): Promise<void> {
+    await this.updateComplete
+    this.shadowRoot?.querySelector<HTMLElement>(selector)?.focus()
+  }
+
+  private _remove(notes: readonly ReviewNote[]) {
+    if (notes.length === 0 || this.store?.removeMany(notes.map((note) => note.id)) !== false) return
+    this._setStatus({
+      kind: 'failed',
+      text: 'Could not delete the notes. This browser refused the write.',
+      file: null,
+    })
+  }
+
+  /**
+   * Delete the notes the question named.
+   *
+   * Deliberately does NOT copy the review to the clipboard first: that would
+   * silently replace whatever the reader had there, and make the delete depend
+   * on a clipboard write that fails outright on a non-secure origin.
+   *
+   * Notes on missing files are checked again first, because the list may have
+   * been open for a while and the file may be back (a branch switch, a folder
+   * that finished syncing). A file without a clear "gone" keeps its notes.
+   */
+  private async _confirmDelete({ kind, notes }: Confirmation): Promise<void> {
+    if (kind === 'clear') {
+      this._cancelConfirm()
+      this._remove(notes)
+      return
+    }
+    if (this._recheck !== null || this.findMissing === null) return
+
+    const check = new AbortController()
+    this._recheck = check
+    const files = filesOf(notes)
+    const gone = await this.findMissing(files, check.signal)
+    if (check.signal.aborted) return
+
+    this._cancelConfirm()
+    this._missing = new Set([...this._missing].filter((file) => gone.has(file) || !files.includes(file)))
+    this._remove(notes.filter((note) => gone.has(note.file)))
+    const kept = files.filter((file) => !gone.has(file)).length
+    if (kept === 0) return
+    this._setStatus({
+      kind: 'failed',
+      text: `${plural(kept, 'file')} may still exist, so ${kept === 1 ? 'its' : 'their'} notes were kept.`,
+      file: null,
+    })
   }
 
   // ========================================
@@ -358,11 +557,15 @@ export class MbrReviewPanelElement extends LitElement {
         this._closeForm()
         return
       }
-      // Back out of the clear-all confirm before closing the panel: Esc is the
-      // reflex for "no", and closing the panel outright would leave the reader
-      // unsure whether they had just deleted everything.
-      if (this._confirmingClear) {
-        this._confirmingClear = false
+      // Back out of anything armed before closing the panel: Esc is the reflex
+      // for "no", and closing the panel outright would leave the reader unsure
+      // whether they had just deleted everything.
+      if (this._confirm !== null) {
+        this._declineConfirm()
+        return
+      }
+      if (this._confirmingId !== null) {
+        this._confirmingId = null
         return
       }
       this._close()
@@ -456,6 +659,11 @@ export class MbrReviewPanelElement extends LitElement {
         }
         return
       }
+      case 'a':
+        if (!this._hasTabs) return
+        e.preventDefault()
+        this._selectScope(this._scope === 'all' ? 'file' : 'all')
+        return
       case 'c':
         e.preventDefault()
         void this._copy()
@@ -503,105 +711,156 @@ export class MbrReviewPanelElement extends LitElement {
         ${this._renderHeader()}
         ${this.store !== null && !this._writable ? this._renderReadOnlyBanner() : nothing}
         ${this._editing ? this._renderForm(this._editing) : nothing}
-        <div class="review-list">${this._renderList()}</div>
+        ${this._renderMissing()}
+        <div class="review-list" id="review-list">${this._renderList()}</div>
         ${this._renderMarkdown()} ${this._renderFooter()}
       </div>
     `
   }
 
   private _renderHeader(): TemplateResult {
-    const count = this._notes.length
+    const shown = this._shown
+    const clearing = this._confirm?.kind === 'clear'
     return html`
       <header class="review-header">
-        <h2>Review notes</h2>
-        <span class="review-count">${count} note${count === 1 ? '' : 's'}</span>
-        <button
-          class="review-action"
-          ?disabled=${count === 0}
-          @click=${() => void this._copy()}
-          title="Copy the whole review as markdown"
-        >
-          Copy as markdown
-        </button>
-        ${this._renderClearAll(count)}
-        <button class="review-close mbr-icon-btn" @click=${() => this._close()} aria-label="Close" title="Close (Esc)">${icon(iconX)}</button>
-        ${this._clearFailed
-          ? html`<p class="copy-status failed" role="status"
-              >Could not clear the notes — this browser refused the write.</p
-            >`
-          : nothing}
-        ${this._copyState === 'idle'
-          ? nothing
-          : html`<p
-              class="copy-status ${this._copyState}"
-              role="status"
-              >${this._copyState === 'copied'
-                ? 'Copied'
-                : 'Copy failed — select and copy manually (⌘/Ctrl+C)'}</p
-            >`}
+        <div class="header-row">
+          <h2>Review notes</h2>
+          <span class="review-count">${this._hasTabs ? nothing : plural(shown.length, 'note')}</span>
+          <button
+            class="review-action copy"
+            ?disabled=${shown.length === 0}
+            @click=${() => void this._copy()}
+            title="Copy these notes as markdown (c)"
+          >
+            Copy
+          </button>
+          ${shown.length === 0 || !this._writable
+            ? nothing
+            : html`<button
+                class="review-action clear"
+                aria-expanded=${clearing}
+                @click=${() => (clearing ? this._declineConfirm() : this._ask('clear', shown))}
+                title="Delete these notes"
+              >
+                Clear
+              </button>`}
+          <button class="review-close mbr-icon-btn" @click=${() => this._close()} aria-label="Close" title="Close (Esc)">${icon(iconX)}</button>
+        </div>
+        <div class="tab-row ${this._hasTabs ? 'tabbed' : ''}">
+          ${this._hasTabs ? this._renderTabs() : nothing}
+          <p class="status ${this._status?.kind ?? ''}" role="status" title=${this._status?.text ?? ''}
+            >${this._status?.text ?? nothing}</p
+          >
+        </div>
       </header>
+      ${this._confirm?.kind === 'clear' ? this._renderClearConfirm(this._confirm) : nothing}
     `
   }
 
-  /**
-   * "Clear all", as a two-step confirm rendered in place.
-   *
-   * In place rather than `window.confirm`, so it matches the note cards' own
-   * confirm and cannot be suppressed by a browser's "prevent additional
-   * dialogs" checkbox — which, once ticked, would make the button silently
-   * destroy the review with no prompt at all.
-   *
-   * The confirm states the count, because "clear all" from a filtered-looking
-   * list is exactly where someone expects it to mean "the ones I can see".
-   * It clears every note in every file, so it says so.
-   */
-  private _renderClearAll(count: number): TemplateResult | typeof nothing {
-    if (count === 0 || !this._writable) return nothing
+  private _renderTabs(): TemplateResult {
+    const tab = (scope: Scope, label: string, count: number, extra: unknown = nothing) => html`
+      <button
+        role="tab"
+        id="tab-${scope}"
+        aria-selected=${this._scope === scope}
+        aria-controls="review-list"
+        tabindex=${this._scope === scope ? 0 : -1}
+        @click=${() => this._selectScope(scope)}
+      >
+        ${label} <span class="tab-count">${count}</span>${extra}
+      </button>
+    `
+    const dot =
+      this._scope === 'file' && this._missingNotes.length > 0
+        ? html`<span class="tab-dot" title="Some notes are on files that no longer exist"
+            ><span class="sr-only">, some on files that no longer exist</span></span
+          >`
+        : nothing
+    return html`
+      <div role="tablist" aria-label="Which notes" title="Switch (a)" @keydown=${this._onTabKeydown}>
+        ${tab('file', 'This file', this._here.length)} ${tab('all', 'All files', this._notes.length, dot)}
+      </div>
+    `
+  }
 
-    if (!this._confirmingClear) {
-      return html`
+  /** The arrow keys move between tabs, as they do in any tab list. */
+  private _onTabKeydown = (e: KeyboardEvent) => {
+    if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return
+    e.preventDefault()
+    this._selectScope(this._scope === 'all' ? 'file' : 'all')
+    void this._focusOn('[role="tab"][aria-selected="true"]')
+  }
+
+  /**
+   * "Clear"'s question, in a row of its own under the header, so it never moves
+   * the buttons above it.
+   *
+   * It names how many notes and where they are, because the button is the same
+   * on both tabs and means different notes on each.
+   */
+  private _renderClearConfirm(confirm: Confirmation): TemplateResult {
+    const all = this._scope === 'all' ? 'all ' : ''
+    const count = plural(confirm.notes.length, 'note')
+    return html`
+      <div class="notice confirm" role="group" aria-label="Confirm deleting notes">
+        <p>Delete ${all}${count} in ${describeFiles(confirm.notes)}? This cannot be undone.</p>
+        ${this._renderConfirmButtons(confirm)}
+      </div>
+    `
+  }
+
+  private _renderConfirmButtons(confirm: Confirmation): TemplateResult {
+    const checking = this._recheck !== null
+    return html`
+      <span class="notice-actions">
         <button
           class="review-action review-danger"
-          @click=${() => (this._confirmingClear = true)}
-          title="Delete every review note, in every file"
+          ?disabled=${checking}
+          @click=${() => void this._confirmDelete(confirm)}
         >
-          Clear all
+          ${checking ? 'Checking…' : 'Delete'}
         </button>
-      `
-    }
-
-    return html`
-      <span class="clear-confirm" role="group" aria-label="Confirm clearing all notes">
-        <span class="clear-confirm-text"
-          >Delete all ${count} note${count === 1 ? '' : 's'}? This cannot be undone — copy
-          the review first if you want to keep it.</span
-        >
-        <button class="review-action review-danger" @click=${() => this._clearAll()}>
-          Delete
-        </button>
-        <button class="review-action" @click=${() => (this._confirmingClear = false)}>
-          Cancel
-        </button>
+        <button class="review-action cancel" @click=${() => this._declineConfirm()}>Cancel</button>
       </span>
     `
   }
 
   /**
-   * Delete every note.
+   * The offer to delete notes whose files are gone, above the full list.
    *
-   * Deliberately does NOT copy the review to the clipboard first. That was the
-   * first version and it was wrong twice over: it silently replaces whatever
-   * the reader had on their clipboard, and it made the clear conditional on a
-   * clipboard write that fails outright on a non-secure origin — refusing an
-   * action the user explicitly asked for. The confirm points at "Copy as
-   * markdown" instead and lets them decide.
+   * mbr never deletes them by itself: a branch switch or an unmounted disk
+   * makes files look gone, and there is no undo.
    */
-  private _clearAll(): void {
-    this._confirmingClear = false
-    this._confirmingId = null
-    this._focusRow = 0
-    this._clearFailed = this.store?.clear() === false
-    this._refresh()
+  private _renderMissing(): TemplateResult | typeof nothing {
+    if (this._scope !== 'all' || !this._writable) return nothing
+
+    if (this._confirm?.kind === 'missing') {
+      return html`
+        <div class="notice confirm" role="group" aria-label="Confirm deleting notes on missing files">
+          <p>Delete ${plural(this._confirm.notes.length, 'note')} on ${filesOf(this._confirm.notes).length === 1 ? 'this missing file' : 'these missing files'}? This cannot be undone.</p>
+          <ul class="missing-files">
+            ${filesOf(this._confirm.notes).map((file) => html`<li>${file}</li>`)}
+          </ul>
+          ${this._renderConfirmButtons(this._confirm)}
+        </div>
+      `
+    }
+
+    const notes = this._missingNotes
+    // One question at a time: not beside "Clear"'s.
+    if (notes.length === 0 || this._confirm !== null) return nothing
+    const files = filesOf(notes).length
+    return html`
+      <div class="notice">
+        <p>
+          ${plural(notes.length, 'note')} ${notes.length === 1 ? 'is' : 'are'} on
+          ${files === 1 ? 'a file that no longer exists' : `${files} files that no longer exist`}.
+        </p>
+        <button class="review-action missing-delete" @click=${() => this._ask('missing', notes)}>
+          Delete…
+        </button>
+      </div>
+    `
   }
 
   /**
@@ -644,7 +903,8 @@ export class MbrReviewPanelElement extends LitElement {
     const groups = this._groups
     if (groups.length === 0) {
       return html`<div class="review-empty">
-        No review notes yet — select some text and press <kbd>r</kbd>.
+        ${this._scope === 'file' ? 'No notes on this file yet.' : 'No review notes yet.'} Select some
+        text and press <kbd>r</kbd>.
       </div>`
     }
 
@@ -665,9 +925,25 @@ export class MbrReviewPanelElement extends LitElement {
         class="file-heading ${rowIndex === this._focusRow ? 'focused' : ''}"
         @mouseenter=${() => (this._focusRow = rowIndex)}
       >
-        <span class="file-name">${group.file}</span>
+        <span class="file-name" title=${group.file}>${group.file}</span>
+        ${this._missing.has(group.file) ? html`<span class="file-missing">file not found</span>` : nothing}
         <span class="file-count">${group.notes.length}</span>
+        ${this._scope === 'all' ? this._renderFileCopy(group) : nothing}
       </h3>
+    `
+  }
+
+  private _renderFileCopy(group: NoteGroup): TemplateResult {
+    const copied = this._status?.kind === 'copied' && this._status.file === group.file
+    return html`
+      <button
+        class="file-copy mbr-icon-btn sm"
+        aria-label="Copy the notes in ${group.file}"
+        title="Copy this file's notes"
+        @click=${() => void this._copy(group.notes, group.file)}
+      >
+        ${icon(copied ? iconCheck : iconCopy, { size: ICON_SM })}
+      </button>
     `
   }
 
@@ -687,6 +963,11 @@ export class MbrReviewPanelElement extends LitElement {
     })
   }
 
+  private _toggleMarkdown() {
+    this._showMarkdown = !this._showMarkdown
+    this._failedCopy = null
+  }
+
   /**
    * The export, verbatim, in a read-only textarea.
    *
@@ -699,7 +980,7 @@ export class MbrReviewPanelElement extends LitElement {
         <button
           class="markdown-toggle"
           aria-expanded=${this._showMarkdown}
-          @click=${() => (this._showMarkdown = !this._showMarkdown)}
+          @click=${() => this._toggleMarkdown()}
         >
           ${icon(iconChevronRight, { size: ICON_SM, className: 'chevron' })} Show markdown
         </button>
@@ -721,7 +1002,7 @@ export class MbrReviewPanelElement extends LitElement {
       <div class="review-footer">
         <span class="footer-hint">
           <kbd>^n</kbd><kbd>^p</kbd> navigate <kbd>↵</kbd> open <kbd>e</kbd> edit <kbd>d</kbd>
-          delete <kbd>c</kbd> copy <kbd>^d</kbd><kbd>^u</kbd> scroll <kbd>esc</kbd> close
+          delete <kbd>c</kbd> copy ${this._hasTabs ? html`<kbd>a</kbd> switch tab ` : nothing}<kbd>^d</kbd><kbd>^u</kbd> scroll <kbd>esc</kbd> close
         </span>
       </div>
     `
@@ -785,14 +1066,17 @@ export class MbrReviewPanelElement extends LitElement {
     /* ---- Header ---- */
 
     .review-header {
-      display: flex;
-      flex-wrap: wrap;
-      align-items: center;
-      gap: 0.5rem;
-      padding: 0.6rem 0.75rem;
+      padding: 0.6rem 0.75rem 0;
       border-bottom: 1px solid var(--pico-muted-border-color, #eee);
       background: var(--pico-background-color, #fff);
       flex-shrink: 0;
+    }
+
+    .header-row {
+      display: flex;
+      align-items: center;
+      gap: 0.5rem;
+      padding-bottom: 0.4rem;
     }
 
     .review-header h2 {
@@ -839,28 +1123,130 @@ export class MbrReviewPanelElement extends LitElement {
       color: var(--pico-primary-inverse, #fff);
     }
 
-    .clear-confirm {
+    .tab-row {
       display: flex;
       align-items: center;
-      gap: 0.4rem;
-      flex-wrap: wrap;
+      gap: 0.75rem;
     }
 
-    .clear-confirm-text {
-      font-size: 0.78rem;
-      color: var(--pico-del-color, #dc3545);
+    [role='tablist'] {
+      display: flex;
+      flex: none;
+      gap: 0.25rem;
     }
 
+    [role='tab'] {
+      position: relative;
+      margin: 0 0 -1px;
+      padding: 0.4rem 0.6rem;
+      border: 0;
+      border-bottom: 2px solid transparent;
+      background: transparent;
+      color: var(--pico-muted-color, #5c6b73);
+      font: inherit;
+      font-size: 0.8rem;
+      font-weight: 500;
+      cursor: pointer;
+    }
 
-    .copy-status {
-      flex-basis: 100%;
+    [role='tab']:hover {
+      color: var(--pico-color, #333);
+    }
+
+    [role='tab'][aria-selected='true'] {
+      border-bottom-color: var(--pico-primary, #0172ad);
+      color: var(--pico-color, #333);
+    }
+
+    .tab-count {
+      font-size: 0.7rem;
+      font-weight: 400;
+      font-variant-numeric: tabular-nums;
+      color: var(--pico-muted-color, #5c6b73);
+    }
+
+    .tab-dot {
+      position: absolute;
+      top: 0.4rem;
+      right: 0.2rem;
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: var(--mbr-review-suggestion-color, #f57c00);
+    }
+
+    .sr-only {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      overflow: hidden;
+      clip-path: inset(50%);
+      white-space: nowrap;
+    }
+
+    .status {
+      flex: 1;
+      min-width: 0;
       margin: 0;
       font-size: 0.72rem;
       color: var(--pico-muted-color, #5c6b73);
     }
 
-    .copy-status.failed {
+    .status:not(:empty) {
+      padding-bottom: 0.4rem;
+    }
+
+    .tabbed .status {
+      padding: 0;
+      text-align: end;
+    }
+
+    .status.copied {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .status.failed {
       color: var(--mbr-review-issue-color, #c62828);
+    }
+
+    /* The row for a question or an offer: above the list, full width, so the
+     * header's own buttons never move. */
+    .notice {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 0.4rem;
+      padding: 0.5rem 0.75rem;
+      border-bottom: 1px solid var(--pico-muted-border-color, #eee);
+      background: var(--pico-background-color, #fff);
+      font-size: 0.78rem;
+      flex-shrink: 0;
+    }
+
+    .notice > p {
+      flex: 1 1 12rem;
+      margin: 0;
+    }
+
+    .notice-actions {
+      display: flex;
+      gap: 0.4rem;
+      margin-inline-start: auto;
+    }
+
+    .missing-files {
+      flex-basis: 100%;
+      max-height: 7.5rem;
+      margin: 0;
+      padding: 0;
+      overflow-y: auto;
+      list-style: none;
+      font-family: ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace;
+      font-size: 0.72rem;
+      overflow-wrap: anywhere;
+      color: var(--pico-muted-color, #5c6b73);
     }
 
     .review-banner {
@@ -896,7 +1282,7 @@ export class MbrReviewPanelElement extends LitElement {
 
     .file-heading {
       display: flex;
-      align-items: baseline;
+      align-items: center;
       gap: 0.4rem;
       margin: 0.7rem 0 0.25rem;
       padding: 0.2rem 0.3rem;
@@ -913,6 +1299,13 @@ export class MbrReviewPanelElement extends LitElement {
       text-overflow: ellipsis;
       white-space: nowrap;
       font-family: ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace;
+    }
+
+    .file-missing {
+      font-size: 0.7rem;
+      font-weight: 400;
+      white-space: nowrap;
+      color: var(--mbr-review-suggestion-color, #f57c00);
     }
 
     .file-count {
@@ -950,7 +1343,7 @@ export class MbrReviewPanelElement extends LitElement {
     }
 
     .note-card:hover {
-      background: var(--pico-secondary-background, #f0f0f0);
+      background: var(--mbr-control-hover-bg, rgba(127, 127, 127, 0.12));
     }
 
     .note-card[data-type='issue'] {

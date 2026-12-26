@@ -29,6 +29,8 @@
 //!
 //! **App-only tables.** `[updates]` (the update check's answers) lives only
 //! here; `Config` ignores it, and the update check reads and writes it itself.
+//! `[ledgeline_reporter]` (the program that updates Ledgeline reports, and the
+//! folders it may do so in) is the same for the app window's `report_update`.
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};

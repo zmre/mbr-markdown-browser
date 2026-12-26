@@ -663,6 +663,20 @@ impl InboundIndex {
         self.contributions.pin().remove(source_url);
     }
 
+    /// Remove every backlink contributed by a page that is not in `pages`.
+    pub fn retain_pages(&self, pages: &std::collections::HashSet<&str>) {
+        let gone: Vec<String> = self
+            .contributions
+            .pin()
+            .keys()
+            .filter(|url| !pages.contains(url.as_str()))
+            .cloned()
+            .collect();
+        for url in gone {
+            self.remove_page(&url);
+        }
+    }
+
     /// Drop `source_url`'s existing contributions from every target it fed.
     fn withdraw(&self, source_url: &str) {
         let previous = self.contributions.pin().get(source_url).cloned();

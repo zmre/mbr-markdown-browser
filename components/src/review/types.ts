@@ -178,6 +178,12 @@ export type SourceReader = (
 export type NoteHrefResolver = (file: string) => string | null
 
 /**
+ * The files among `files` that no longer exist, per `missing-files.ts`. A file
+ * the server gave no clear answer about is left out.
+ */
+export type MissingFileFinder = (files: readonly string[], signal: AbortSignal) => Promise<ReadonlySet<string>>
+
+/**
  * The store, as the chunk sees it.
  *
  * The implementation (`review-store.ts`) is main-bundle state and holds the
@@ -189,8 +195,8 @@ export interface ReviewStoreApi {
   all(): readonly ReviewNote[]
   save(note: ReviewNote): boolean
   remove(id: string): boolean
-  /** Delete every note, across every file. Returns false if the write failed. */
-  clear(): boolean
+  /** Delete these notes in one write. Returns false if the write failed. */
+  removeMany(ids: Iterable<string>): boolean
   /** False when a newer mbr wrote a store this build must not clobber. */
   writable(): boolean
   subscribe(listener: () => void): () => void

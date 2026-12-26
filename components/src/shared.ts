@@ -21,6 +21,12 @@ declare global {
       serverMode: boolean;
       guiMode: boolean;
       editEnabled?: boolean;
+      /**
+       * mbr's own window can run `ledgeline-reporter` on this note
+       * (`mbr-report.ts`). Only a hint for the button: the app checks
+       * everything again when asked.
+       */
+      reportUpdate?: boolean;
       tasksEnabled?: boolean;
       reviewEnabled?: boolean;
       /**

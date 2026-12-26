@@ -400,7 +400,7 @@ impl Repo {
         for (vault, overlay) in std::iter::once((&self.vault, false))
             .chain(self.static_vault.as_ref().map(|v| (v, true)))
         {
-            let walk = self.listed_files(vault.as_ref());
+            let walk = self.listed_files(vault.as_ref(), &VaultPath::root());
             tracing::info!(
                 "Refresh listed {} folders, {} files under {}",
                 walk.dirs_listed,
@@ -541,10 +541,14 @@ impl Repo {
         diff
     }
 
-    /// Every file of `vault` the scan would index, by the scan's own rules:
+    /// Every file of `vault` below `base` the scan would index, by its own rules:
     /// hidden entries, `ignore_dirs` and `ignore_globs` are skipped, judged on
     /// the same keys the scan builds.
-    fn listed_files(&self, vault: &dyn Vault) -> crate::vault::VaultWalk {
+    pub(super) fn listed_files(
+        &self,
+        vault: &dyn Vault,
+        base: &VaultPath,
+    ) -> crate::vault::VaultWalk {
         let ignored = |entry: &Entry| {
             should_ignore_compiled(
                 &vault.key(&entry.path),
@@ -554,8 +558,7 @@ impl Repo {
                 &self.exempt_hidden_dirs,
             )
         };
-        let mut walk =
-            crate::vault::walk_vault_under(vault, &VaultPath::root(), |dir| !ignored(dir));
+        let mut walk = crate::vault::walk_vault_under(vault, base, |dir| !ignored(dir));
         walk.files.retain(|entry| !ignored(entry));
         walk
     }

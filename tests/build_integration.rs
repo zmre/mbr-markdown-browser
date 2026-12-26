@@ -86,6 +86,21 @@ async fn test_build_creates_html_for_markdown() {
 }
 
 /// A static build renders a data fence (```csv, …) as a table.
+/// "Update charts and tables" belongs to the app window: a published report
+/// never shows it, whatever the note's frontmatter calls itself.
+#[tokio::test]
+async fn test_build_never_offers_report_updates() {
+    let repo = TestRepo::new();
+    repo.create_markdown(
+        "july.md",
+        "---\ntype: report\nserver_mode: true\ngui_mode: true\nreport_update: true\n---\n\n\
+         # July\n\n```ledgeline-report\nbal expenses\n```\n",
+    );
+    let output = build_site(&repo).await;
+    let html = fs::read_to_string(output.join("july/index.html")).unwrap();
+    assert!(html.contains("\"reportUpdate\": false,"), "{html}");
+}
+
 #[tokio::test]
 async fn test_build_renders_data_fences_as_tables() {
     let repo = TestRepo::new();

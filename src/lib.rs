@@ -33,6 +33,8 @@ pub mod open_picker;
 pub mod pdf_cli;
 #[cfg(feature = "gui")]
 pub mod pdf_export;
+#[cfg(feature = "gui")]
+pub mod report_update;
 #[cfg(feature = "update-check")]
 pub mod update_check;
 #[cfg(feature = "gui")]

@@ -21,6 +21,9 @@
         it valid JSON: quoted keys, no trailing comma.
         - serverMode is set when live server available (server or GUI mode)
         - guiMode is set when running in native window (no browser URL bar)
+        - reportUpdate: mbr's own window can run ledgeline-reporter on this
+          note (mbr-report.ts). server_mode and gui_mode are mbr's own
+          variables, so a note's frontmatter cannot turn it on
         - tasksEnabled gates the task browser; always false in static builds
         - tasksDefaultInclude is where the panel's Show filter starts
         - reviewEnabled reports whether blocks carry data-mbr-line source lines;
@@ -51,6 +54,7 @@
         "serverMode": {% if server_mode %}true{% else %}false{% endif %},
         "guiMode": {% if gui_mode %}true{% else %}false{% endif %},
         "editEnabled": {% if edit_enabled %}true{% else %}false{% endif %},
+        "reportUpdate": {% if server_mode and gui_mode and report_update %}true{% else %}false{% endif %},
         "tasksEnabled": {% if tasks_enabled %}true{% else %}false{% endif %},
         "reviewEnabled": {% if review_enabled %}true{% else %}false{% endif %},
         "tasksDefaultInclude": "{{ tasks_default_include | default(value='tasks') }}",

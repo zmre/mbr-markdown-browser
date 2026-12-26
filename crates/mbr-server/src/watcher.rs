@@ -8,6 +8,7 @@
 
 use mbr_core::change_event::{BROADCAST_CAPACITY, ChangeEventType, FileChangeEvent};
 use mbr_core::repo::should_ignore;
+use notify::event::ModifyKind;
 use notify::{Event, EventKind, EventKindMask, RecursiveMode, Watcher as NotifyWatcher};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -82,6 +83,22 @@ fn translate_mount_path(path: PathBuf, mounts: &[WatchedMount]) -> PathBuf {
                 .map(|below| mount.location.join(below))
         })
         .unwrap_or(path)
+}
+
+/// What a rename means for one of the names it reports, by one `stat`.
+///
+/// A rename is reported once per name, and the kind does not reliably say
+/// which name this is: FSEvents never says, and by the time an event is read
+/// another rename may have undone it. A name that is gone was removed. A
+/// folder that is there was created, since nothing will be reported for the
+/// files in it. A file that is there may be new or saved over, and stays
+/// `Modified`. Any other error than "not found" is no proof of removal.
+fn renamed_event_type(path: &Path) -> ChangeEventType {
+    match std::fs::metadata(path) {
+        Ok(metadata) if metadata.is_dir() => ChangeEventType::Created,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => ChangeEventType::Deleted,
+        _ => ChangeEventType::Modified,
+    }
 }
 
 impl FileWatcher {
@@ -233,6 +250,8 @@ impl FileWatcher {
                         debug!("File watcher event: {:?}", event);
 
                         // Determine event type
+                        let is_rename =
+                            matches!(event.kind, EventKind::Modify(ModifyKind::Name(_)));
                         let event_type = match event.kind {
                             EventKind::Create(_) => ChangeEventType::Created,
                             EventKind::Modify(_) => ChangeEventType::Modified,
@@ -249,7 +268,8 @@ impl FileWatcher {
                             .clone();
                         // Process each path in the event
                         for path in event.paths {
-                            let path = translate_mount_path(path, &watched);
+                            let reported = path;
+                            let path = translate_mount_path(reported.clone(), &watched);
                             // Skip ignored directories and ignore-glob matches
                             if is_ignored(&path) {
                                 debug!("Ignoring change in: {}", path.to_string_lossy());
@@ -263,7 +283,11 @@ impl FileWatcher {
                             let change_event = FileChangeEvent {
                                 path: path.to_string_lossy().to_string(),
                                 relative_path: relative_path.to_string_lossy().to_string(),
-                                event: event_type.clone(),
+                                event: if is_rename {
+                                    renamed_event_type(&reported)
+                                } else {
+                                    event_type.clone()
+                                },
                             };
 
                             debug!("Broadcasting file change: {:?}", change_event);
@@ -677,6 +701,65 @@ mod tests {
                 .iter()
                 .any(|s| s.ends_with("notes.css") || s.ends_with(".swp")),
             "{seen:?}"
+        );
+    }
+
+    /// A rename is one event per name on macOS and names no direction, so the
+    /// kind has to come from what is there. A folder's says nothing about the
+    /// files in it, which is why the new one must not look like a mere change.
+    #[tokio::test]
+    async fn test_watcher_tells_the_old_name_of_a_rename_from_the_new() {
+        let temp_dir = TempDir::new().unwrap();
+        let base_path = temp_dir.path();
+        fs::write(base_path.join("beta.md"), "# Beta").unwrap();
+        fs::create_dir(base_path.join("trip")).unwrap();
+        fs::write(base_path.join("trip/rome.md"), "# Rome").unwrap();
+        let (_watcher, mut rx) = FileWatcher::new(base_path, None, &[], &[], &[]).unwrap();
+        wait_until_live(base_path, &mut rx).await;
+
+        fs::rename(base_path.join("beta.md"), base_path.join("beta2.md")).unwrap();
+        recv_matching(&mut rx, |e| {
+            e.relative_path == "beta.md" && e.event == ChangeEventType::Deleted
+        })
+        .await
+        .expect("the old name should be reported as deleted");
+
+        fs::rename(base_path.join("trip"), base_path.join("voyage")).unwrap();
+        // The two names come in either order, so each is looked for after a
+        // rename of its own.
+        recv_matching(&mut rx, |e| {
+            e.relative_path == "trip" && e.event == ChangeEventType::Deleted
+        })
+        .await
+        .expect("the old folder should be reported as deleted");
+
+        fs::rename(base_path.join("voyage"), base_path.join("journey")).unwrap();
+        recv_matching(&mut rx, |e| {
+            e.relative_path == "journey" && e.event == ChangeEventType::Created
+        })
+        .await
+        .expect("the new folder should be reported as created");
+    }
+
+    #[test]
+    fn test_renamed_event_type_needs_a_definite_not_found_to_delete() {
+        let temp_dir = TempDir::new().unwrap();
+        let root = temp_dir.path();
+        fs::write(root.join("note.md"), "# Note").unwrap();
+        assert_eq!(renamed_event_type(root), ChangeEventType::Created);
+        assert_eq!(
+            renamed_event_type(&root.join("note.md")),
+            ChangeEventType::Modified
+        );
+        assert_eq!(
+            renamed_event_type(&root.join("gone.md")),
+            ChangeEventType::Deleted
+        );
+        // Fails, but not because nothing is there.
+        #[cfg(unix)]
+        assert_eq!(
+            renamed_event_type(&root.join("x".repeat(4096))),
+            ChangeEventType::Modified
         );
     }
 

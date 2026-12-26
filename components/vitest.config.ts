@@ -123,6 +123,12 @@ export default defineConfig({
     // The slides' own sheet (loaded only while a deck plays): the exit button
     // and the kanban slide rules live there.
     __MBR_REVEAL_SLIDES_CSS__: JSON.stringify(readRepoFile('../crates/mbr-core/templates/reveal-slides.css')),
+    // mbr-report.test.ts: the button's place in the header, and the names the
+    // app and the page both spell.
+    __MBR_NAV_TEMPLATE__: JSON.stringify(readRepoFile('../crates/mbr-core/templates/_nav.html')),
+    __MBR_REPORT_UPDATE_RS__: JSON.stringify(
+      ['mod', 'request'].map((name) => readRepoFile(`../src/report_update/${name}.rs`)).join('\n')
+    ),
     __MBR_HEAD_TEMPLATE__: JSON.stringify(readRepoFile('../crates/mbr-core/templates/_head.html')),
     // The classic script that turns the templates' `data-mbr-globals` JSON
     // blocks into page globals (strict-CSP pages), for bootstrap.test.ts.

@@ -3,18 +3,18 @@ import {
   addNote,
   allNotes,
   applyReanchor,
-  clearNotes,
   isWritable,
   noteCount,
   notesFor,
   removeNote,
+  removeNotes,
   resetStoreCache,
   reviewStore,
   saveNote,
   subscribe,
 } from './review-store.ts'
 import { ENVELOPE_VERSION, STORAGE_KEY, serializeEnvelope } from './review/note-model.ts'
-import { makeNote, resetNoteIds } from './review/test-fixtures.ts'
+import { firePageShow, makeNote, resetNoteIds } from './review/test-fixtures.ts'
 
 beforeEach(() => {
   localStorage.clear()
@@ -96,11 +96,36 @@ describe('writing', () => {
     expect(allNotes()).toEqual([])
   })
 
-  it('clears every note', () => {
-    addNote({ file: 'a.md', type: 'note', body: 'x' })
-    addNote({ file: 'b.md', type: 'note', body: 'y' })
-    expect(clearNotes()).toBe(true)
-    expect(noteCount()).toBe(0)
+  it('removes several notes by id, in one write and one notification', () => {
+    const [a, b, c] = ['a.md', 'b.md', 'c.md'].map((file) => addNote({ file, type: 'note', body: 'x' })!)
+    const listener = vi.fn()
+    const unsubscribe = subscribe(listener)
+    vi.mocked(localStorage.setItem).mockClear()
+
+    expect(removeNotes([a.id, c.id, 'not-there'])).toBe(true)
+
+    expect(allNotes().map((note) => note.id)).toEqual([b.id])
+    expect(listener).toHaveBeenCalledTimes(1)
+    expect(localStorage.setItem).toHaveBeenCalledTimes(1)
+    unsubscribe()
+  })
+
+  it('keeps a note another window added since the ids were taken', () => {
+    const ids = [addNote({ file: 'a.md', type: 'note', body: 'x' })!.id]
+    // Written behind this module's back, as another window does.
+    const theirs = makeNote({ id: 'other-window' })
+    localStorage.setItem(STORAGE_KEY, serializeEnvelope([...allNotes(), theirs]))
+
+    expect(removeNotes(ids)).toBe(true)
+    expect(allNotes().map((note) => note.id)).toEqual(['other-window'])
+  })
+
+  it('reports a refused removal and keeps the notes', () => {
+    const note = addNote({ file: 'a.md', type: 'note', body: 'x' })!
+    vi.mocked(localStorage.setItem).mockImplementationOnce(() => {
+      throw new DOMException('quota', 'QuotaExceededError')
+    })
+    expect(removeNotes([note.id])).toBe(false)
   })
 
   it('reports a refused write instead of losing the text silently', () => {
@@ -220,6 +245,35 @@ describe('subscribe', () => {
 
     expect(listener).toHaveBeenCalled()
     expect(noteCount()).toBe(1)
+    off()
+  })
+
+  it('refreshes when the page comes back from the back/forward cache', () => {
+    const listener = vi.fn()
+    const off = subscribe(listener)
+    expect(noteCount()).toBe(0)
+
+    // Written by the page the reader went to. This one was suspended, so no
+    // `storage` event reached it.
+    localStorage.setItem(STORAGE_KEY, serializeEnvelope([makeNote({ file: 'other.md' })]))
+    firePageShow(true)
+
+    expect(listener).toHaveBeenCalledTimes(1)
+    expect(allNotes().map((note) => note.file)).toEqual(['other.md'])
+    off()
+  })
+
+  it('does nothing on the pageshow of an ordinary load', () => {
+    const listener = vi.fn()
+    const off = subscribe(listener)
+    expect(noteCount()).toBe(0)
+    vi.mocked(localStorage.getItem).mockClear()
+
+    firePageShow(false)
+
+    expect(listener).not.toHaveBeenCalled()
+    expect(noteCount()).toBe(0)
+    expect(localStorage.getItem).not.toHaveBeenCalled()
     off()
   })
 

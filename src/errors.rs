@@ -75,7 +75,9 @@ pub enum ExternalOpenError {
     /// never be induced to start applications on its host, so
     /// [`crate::external_open::open_external`] refuses before it touches the OS.
     /// The `gui` feature is on by default, so a server-mode process still
-    /// *contains* the launcher; this is what keeps it unreachable.
+    /// *contains* the launcher; this is what keeps it unreachable. The same
+    /// rule holds for the one program mbr runs itself, `ledgeline-reporter`
+    /// ([`crate::report_update`]).
     #[error(
         "Refusing to open {url}: handing URLs to the operating system is GUI-only, \
          and no GUI window is running in this process"

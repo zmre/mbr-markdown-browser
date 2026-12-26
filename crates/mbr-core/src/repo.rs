@@ -20,6 +20,7 @@ use crate::tag_index::{TagIndex, TaggedPage};
 use crate::vault::{Entry, LocalVault, MountPolicy, Vault, VaultError, VaultPath};
 use crate::wikilink_index::WikilinkIndex;
 
+mod changes;
 mod recent;
 mod snapshot;
 pub use recent::{RecentNote, newest_notes, prefetch_candidates};

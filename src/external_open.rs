@@ -182,7 +182,13 @@ pub fn parse_ipc_reveal_request(gui_active: bool, payload: &str) -> Option<Vault
     if !gui_active {
         return None;
     }
-    let raw = payload.strip_prefix(IPC_REVEAL_PREFIX)?;
+    vault_path_after(IPC_REVEAL_PREFIX, payload)
+}
+
+/// The repository-relative path a page put after `prefix`: never the root,
+/// never one that leaves the repository, no control characters, bounded.
+pub(crate) fn vault_path_after(prefix: &str, payload: &str) -> Option<VaultPath> {
+    let raw = payload.strip_prefix(prefix)?;
     if raw.is_empty() || raw.len() > MAX_OUTSIDE_PATH_BYTES || raw.chars().any(char::is_control) {
         return None;
     }
@@ -350,6 +356,14 @@ impl SiteOrigin {
         }
     }
 
+    /// Whether `url` is a page of this server. Never, when the window's own
+    /// address has no origin (`about:blank`, before a folder is open).
+    pub(crate) fn is_own_page(&self, url: &str) -> bool {
+        self.origin
+            .as_deref()
+            .is_some_and(|origin| covers(origin, url))
+    }
+
     /// The full policy, for callers that know a frame is not involved.
     ///
     /// Used by wry's new-window handler — `window.open()`/`target="_blank"`
@@ -467,7 +481,9 @@ pub(crate) fn mark_gui_active() {
 /// thing to keep true by convention.
 ///
 /// Deliberately not a call to `open`/`xdg-open`/`rundll32`: mbr ships as a
-/// single self-contained binary and shells out to nothing.
+/// single self-contained binary that needs no other program. The one program
+/// it starts, when the reader asks, is `ledgeline-reporter`: see
+/// [`crate::report_update`].
 pub(crate) fn open_external(url: &str) -> Result<(), ExternalOpenError> {
     open_external_guarded(GUI_ACTIVE.load(Ordering::Relaxed), url, open_external_impl)
 }

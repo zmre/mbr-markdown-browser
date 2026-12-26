@@ -178,10 +178,28 @@ impl LiveReloadScope {
         self.source.as_deref()
     }
 
+    /// `event` as this page has to hear it. A folder that is renamed or moved
+    /// away is one event naming the folder, which no page recognizes as its
+    /// own note, so a page whose note was in it is told that the note is gone,
+    /// as it would be had the folder been deleted file by file.
+    fn for_page(&self, event: &FileChangeEvent) -> Option<FileChangeEvent> {
+        let source = normalized(self.source.as_deref()?);
+        let folder = normalized(&event.relative_path);
+        let below = Path::new(&source).strip_prefix(&folder).ok()?;
+        let is_folder_of_source = !folder.is_empty() && !below.as_os_str().is_empty();
+        (event.event == ChangeEventType::Deleted && is_folder_of_source).then(|| FileChangeEvent {
+            path: event.path.clone(),
+            relative_path: source,
+            event: ChangeEventType::Deleted,
+        })
+    }
+
     /// The JSON frame for `event`. Reads the file only when `event` names this
     /// connection's own note; a read that fails leaves `content_hash` out, and
     /// the page then reloads as it always did.
     pub async fn frame(&self, event: &FileChangeEvent) -> serde_json::Result<String> {
+        let for_page = self.for_page(event);
+        let event = for_page.as_ref().unwrap_or(event);
         let content_hash = if is_source_change(event, self.source.as_deref()) {
             markdown::read_source_fingerprinted(Arc::clone(&self.vault), PathBuf::from(&event.path))
                 .await
@@ -427,5 +445,27 @@ mod tests {
         assert!(!text.contains(&*root.to_string_lossy()), "{text}");
         let json: serde_json::Value = serde_json::from_str(&text).unwrap();
         assert!(json.get("path").is_none(), "{text}");
+    }
+
+    /// A renamed folder is one event naming the folder; a page in it hears
+    /// what it would hear had its own note been deleted, and no other does.
+    #[tokio::test]
+    async fn a_folder_that_is_gone_is_a_deletion_of_the_notes_in_it() {
+        for (source, folder, kind, relative) in [
+            (
+                "trip/2024/oslo.md",
+                "trip",
+                ChangeEventType::Deleted,
+                "trip/2024/oslo.md",
+            ),
+            ("trips/oslo.md", "trip", ChangeEventType::Deleted, "trip"),
+            ("trip/oslo.md", "trip", ChangeEventType::Created, "trip"),
+            ("trip/oslo.md", "", ChangeEventType::Deleted, ""),
+        ] {
+            let (_dir, root, scope) = repo(&[], Some(source));
+            let frame = frame_json(&scope, &event(&root, folder, kind)).await;
+            assert_eq!(frame["relative_path"], relative, "{source} {folder}");
+            assert!(frame.get("content_hash").is_none());
+        }
     }
 }

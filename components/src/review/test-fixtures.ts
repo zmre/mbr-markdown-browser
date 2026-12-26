@@ -42,3 +42,12 @@ export function makeNote(overrides: Partial<ReviewNote> = {}): ReviewNote {
     ...overrides,
   }
 }
+
+/**
+ * Fire `pageshow` as a browser does after a load, or with `persisted` when it
+ * brings the page back from the back/forward cache. Assigned rather than passed
+ * in because happy-dom's `PageTransitionEvent` is a plain `Event`.
+ */
+export function firePageShow(persisted: boolean): void {
+  window.dispatchEvent(Object.assign(new Event('pageshow'), { persisted }))
+}

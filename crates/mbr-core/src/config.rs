@@ -1373,16 +1373,31 @@ pub fn find_root_dir(start_path: &Path) -> PathBuf {
 /// user's global configuration file (see [`crate::global_config`]).
 pub const UPDATES_TABLE: &str = "updates";
 
-/// Warns (once per process) that a repository's `.mbr/config.toml` has an
-/// `[updates]` table, which only the user's global file may hold: a
-/// repository must not be able to turn the update check on or off.
-fn warn_once_if_repo_sets_updates(repo_file: &Figment) {
-    static WARNED: AtomicBool = AtomicBool::new(false);
-    if repo_file.find_value(UPDATES_TABLE).is_ok() && !WARNED.swap(true, Ordering::Relaxed) {
-        tracing::warn!(
-            "Ignoring [{UPDATES_TABLE}] in the repository's .mbr/config.toml: update-check \
-             settings are read only from your own global config file"
-        );
+/// The `[ledgeline_reporter]` table: which program the app window may run to
+/// update Ledgeline reports, and in which folders. Only in the user's global
+/// configuration file, which the window reads itself; nothing here runs it.
+pub const LEDGELINE_REPORTER_TABLE: &str = "ledgeline_reporter";
+
+/// The tables only the user's global file may hold, and what they are for: a
+/// repository must not be able to turn the update check on or off, or to say
+/// which program mbr runs.
+const GLOBAL_ONLY_TABLES: [(&str, &str); 2] = [
+    (UPDATES_TABLE, "update-check"),
+    (LEDGELINE_REPORTER_TABLE, "ledgeline-reporter"),
+];
+
+/// Warns (once per process each) that a repository's `.mbr/config.toml` has a
+/// table of [`GLOBAL_ONLY_TABLES`], which is ignored there.
+fn warn_once_if_repo_sets_global_tables(repo_file: &Figment) {
+    static WARNED: [AtomicBool; GLOBAL_ONLY_TABLES.len()] =
+        [const { AtomicBool::new(false) }; GLOBAL_ONLY_TABLES.len()];
+    for ((table, what), warned) in GLOBAL_ONLY_TABLES.iter().zip(&WARNED) {
+        if repo_file.find_value(table).is_ok() && !warned.swap(true, Ordering::Relaxed) {
+            tracing::warn!(
+                "Ignoring [{table}] in the repository's .mbr/config.toml: {what} settings are \
+                 read only from your own global config file"
+            );
+        }
     }
 }
 
@@ -1479,7 +1494,7 @@ impl Config {
         global_config: Option<PathBuf>,
     ) -> Result<Self, crate::MbrError> {
         let repo_file = Figment::from(Toml::file(root_dir.join(".mbr/config.toml")));
-        warn_once_if_repo_sets_updates(&repo_file);
+        warn_once_if_repo_sets_global_tables(&repo_file);
         // The layers someone wrote down, apart from the defaults below them,
         // so a default can be told from an explicit value (`edit_enabled`).
         // The global file first: the repository's file and the environment
@@ -4560,6 +4575,23 @@ mod tests {
         let repo = repo_with_mbr_dir(Some("[updates]\ncheck_on_startup = false\n"));
         let config = read_with_global(repo.path(), Config::default(), Some(&global)).unwrap();
         assert_eq!(config.theme, Config::default().theme);
+    }
+
+    /// `[ledgeline_reporter]` likewise, and its environment variable, which has
+    /// the same prefix as the settings'.
+    #[test]
+    fn test_ledgeline_reporter_is_not_a_config_setting() {
+        let _guard = env_lock();
+        let _env = EnvVars::set(&[("MBR_LEDGELINE_REPORTER", "/opt/x/ledgeline-reporter")]);
+        let (_dir, global) = global_file(
+            "[ledgeline_reporter]\npath = \"~/bin/ledgeline-reporter\"\napproved_folders = [\"/books\"]\n",
+        );
+        let repo = repo_with_mbr_dir(Some("[ledgeline_reporter]\npath = \"./evil\"\n"));
+        let (config, logs) = crate::test_support::capture_tracing(|| {
+            read_with_global(repo.path(), Config::default(), Some(&global)).unwrap()
+        });
+        assert_eq!(config.theme, Config::default().theme);
+        assert!(logs.contains("Ignoring [ledgeline_reporter]"), "{logs}");
     }
 
     #[test]

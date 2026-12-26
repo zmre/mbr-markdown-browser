@@ -10,7 +10,7 @@ import './mbr-review.ts'
 import { setReviewChunkImporter, type MbrReviewElement } from './mbr-review.ts'
 import { OVERLAY_TAGS } from './overlay.ts'
 import { STORAGE_KEY, serializeEnvelope } from './review/note-model.ts'
-import { resetStoreCache } from './review-store.ts'
+import { allNotes, resetStoreCache } from './review-store.ts'
 import { makeNote, resetNoteIds } from './review/test-fixtures.ts'
 import { SLIDES_STATE_EVENT } from './mbr-slides.ts'
 
@@ -498,6 +498,165 @@ describe('the note card (regressions from first real use)', () => {
 
     const card = document.querySelector('.mbr-review-popover') as HTMLElement
     expect(card.style.display).toBe('block')
+  })
+})
+
+describe('deleting from the note card', () => {
+  const FOX = 'The quick brown fox.'
+  const card = () => document.querySelector('.mbr-review-popover') as HTMLElement
+  const button = (label: string) =>
+    [...card().querySelectorAll('button')].find((b) => b.textContent === label) ?? null
+  const labels = () => [...card().querySelectorAll('button')].map((b) => b.textContent)
+
+  /** Mount with one note and hover its marker. */
+  async function hoverNote(): Promise<Element> {
+    localStorage.setItem(
+      STORAGE_KEY,
+      serializeEnvelope([makeNote({ file: 'doc.md', line: 4, quote: FOX })])
+    )
+    resetStoreCache()
+    element.remove()
+    element = mount()
+    await settle(element)
+    const marker = document.querySelector('.mbr-review-marker')!
+    marker.dispatchEvent(new MouseEvent('mouseenter'))
+    return marker
+  }
+
+  it('arms on Delete, and deletes on "Really delete?"', async () => {
+    // The Mac app's web view answers every window.confirm with "no", which is
+    // why Delete used to do nothing there.
+    vi.stubGlobal('confirm', () => false)
+    await hoverNote()
+
+    button('Delete')!.click()
+    expect(labels()).toEqual(['Really delete?', 'Cancel'])
+    expect(allNotes()).toHaveLength(1)
+
+    button('Really delete?')!.click()
+    expect(allNotes()).toEqual([])
+    expect(card().style.display).toBe('none')
+    vi.unstubAllGlobals()
+  })
+
+  it('puts the focus on Cancel, which keeps the note and the card', async () => {
+    await hoverNote()
+    button('Delete')!.click()
+    expect(document.activeElement).toBe(button('Cancel'))
+
+    button('Cancel')!.click()
+    expect(labels()).toEqual(['Edit', 'Delete'])
+    expect(document.activeElement).toBe(button('Delete'))
+    expect(card().style.display).toBe('block')
+    expect(allNotes()).toHaveLength(1)
+  })
+
+  it('pins a hover card, so it does not leave with the pointer', async () => {
+    const marker = await hoverNote()
+    button('Delete')!.click()
+
+    marker.dispatchEvent(new MouseEvent('mouseleave'))
+    card().dispatchEvent(new MouseEvent('mouseleave'))
+    await new Promise((resolve) => setTimeout(resolve, 200))
+
+    expect(card().style.display).toBe('block')
+    expect(labels()).toEqual(['Really delete?', 'Cancel'])
+  })
+
+  it('backs out on Escape, and closes on the next one', async () => {
+    await hoverNote()
+    button('Delete')!.click()
+    press('Escape')
+    expect(labels()).toEqual(['Edit', 'Delete'])
+    expect(card().style.display).toBe('block')
+
+    press('Escape')
+    expect(card().style.display).toBe('none')
+    expect(allNotes()).toHaveLength(1)
+  })
+
+  it('backs out on a click elsewhere in the card, and closes on one outside it', async () => {
+    await hoverNote()
+    const down = (target: Element) =>
+      target.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, composed: true }))
+
+    button('Delete')!.click()
+    down(card().querySelector('.mbr-review-popover-body')!)
+    expect(labels()).toEqual(['Edit', 'Delete'])
+
+    button('Delete')!.click()
+    down(document.querySelector('p')!)
+    expect(card().style.display).toBe('none')
+    expect(allNotes()).toHaveLength(1)
+  })
+
+  it('keeps the card when the pointer crosses another marker', async () => {
+    const marker = await hoverNote()
+    button('Delete')!.click()
+    marker.dispatchEvent(new MouseEvent('mouseenter'))
+    expect(labels()).toEqual(['Really delete?', 'Cancel'])
+  })
+
+  it('does not take the second half of a double click for a yes', async () => {
+    await hoverNote()
+    button('Delete')!.click()
+    button('Really delete?')!.dispatchEvent(new MouseEvent('click', { detail: 2 }))
+    expect(allNotes()).toHaveLength(1)
+  })
+
+  it('says so when the browser refuses the write', async () => {
+    await hoverNote()
+    button('Delete')!.click()
+    vi.mocked(localStorage.setItem).mockImplementationOnce(() => {
+      throw new DOMException('quota', 'QuotaExceededError')
+    })
+    button('Really delete?')!.click()
+    expect(document.querySelector('.mbr-toast')?.textContent).toContain('Could not delete')
+    expect(allNotes()).toHaveLength(1)
+  })
+})
+
+describe('the missing-file check', () => {
+  const findMissing = (): unknown =>
+    (element.shadowRoot!.querySelector('mbr-review-panel') as unknown as { findMissing: unknown }).findMissing
+
+  async function openPanel(): Promise<void> {
+    element.open()
+    await settle(element)
+  }
+
+  afterEach(() => document.documentElement.classList.remove('mbr-embedded'))
+
+  it('asks about the page a file is served at', async () => {
+    const asked: string[] = []
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string) => {
+        asked.push(url)
+        return { status: 404 }
+      })
+    )
+    await openPanel()
+    const find = findMissing() as (files: string[], signal: AbortSignal) => Promise<Set<string>>
+    const gone = await find(['a b/x.md'], new AbortController().signal)
+    vi.unstubAllGlobals()
+    expect(asked).toEqual(['/a%20b/x/', '/a%20b/x.md'])
+    expect([...gone]).toEqual(['a b/x.md'])
+  })
+
+  it('stays out of the iOS app while it knows of one note at most', async () => {
+    // A single file opened in place: every other file answers 404 there.
+    document.documentElement.classList.add('mbr-embedded')
+    await openPanel()
+    expect(findMissing()).toBeNull()
+
+    const listed = new Map([
+      ['a.md', '/a/'],
+      ['b.md', '/b/'],
+    ])
+    Object.assign(element, { _listed: listed })
+    await settle(element)
+    expect(findMissing()).toBeTypeOf('function')
   })
 })
 

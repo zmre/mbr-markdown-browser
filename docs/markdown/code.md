@@ -115,7 +115,8 @@ its toggle.
 
 The note type is the note's `type:` frontmatter, compared ignoring case. The
 default folds `ledgeline-report` fences on `type: report` notes;
-`collapsed_fences = []` turns that off.
+`collapsed_fences = []` turns that off. The app can also [update such a
+report's charts and tables](../features/report-updates.md).
 
 ## Collapsed regions
 

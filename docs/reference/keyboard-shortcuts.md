@@ -158,19 +158,20 @@ exists in server and GUI modes only. Disable it with `--no-review`. See
 | `Enter` | Open the focused note (scrolls when it is on this page, navigates otherwise) |
 | `e` | Edit the focused note |
 | `d` | Delete the focused note — press `d` again to confirm |
-| `c` | Copy the whole review as markdown |
+| `a` | Switch between the notes on this file and on all files |
+| `c` | Copy the notes shown as markdown |
 | `Ctrl+d` / `Ctrl+u` | Scroll the list half a page |
 | `Ctrl+f` / `Ctrl+b` | Scroll the list a full page |
-| `Esc` | Back out of a clear-all confirmation, then close the edit form, then the panel |
+| `Esc` | Close the edit form, or back out of a delete, then close the panel |
 
 `d` arms and a second `d` fires, because nothing in the feature has an undo. The
 bare letters yield to whatever you are typing in: while the edit form is open, or
-focus is in a text field, `e`, `d` and `c` are ordinary characters.
+focus is in a text field, `a`, `e`, `d` and `c` are ordinary characters.
 
-**Clear all** — which deletes every note in every file — is a header button with
-its own confirmation and has deliberately **no shortcut**: every key above
-affects a single note, and a whole-review delete should not be one keystroke away
-from a typo.
+**Clear**, which deletes every note in the tab you are looking at, is a header
+button with its own confirmation and has deliberately **no shortcut**: `d` deletes
+a single note, and deleting a whole review should not be one keystroke away from a
+typo.
 
 ## Flashcards (when open)
 

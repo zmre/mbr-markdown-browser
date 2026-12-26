@@ -1,6 +1,6 @@
 ---
 title: Review Notes
-description: Annotate a rendered page and copy the whole review out as markdown
+description: Annotate a rendered page and copy the review out as markdown
 order: 15
 ---
 
@@ -9,7 +9,7 @@ order: 15
 **Works in:** GUI · Server · iOS with a hardware keyboard (not static sites)
 
 Select a sentence, press `r`, and say what you think of it. Press `R` to see
-every note you have written across every file, and copy the lot as markdown to
+your notes on this file, or on every file, and copy them as markdown to
 paste into a chat with an AI, a pull request, or an email to whoever wrote it.
 
 ![The review notes panel listing a suggestion and a question, each with the quoted text and the comment, beside the highlighted page](../images/screens/review-notes.png)
@@ -39,8 +39,10 @@ in the editor can be pasted into the same message.
    comment box, and — for a suggestion — the text to replace.
 3. **Save.** A marker appears in the block the note belongs to, and a chat-bubble
    button appears in the bottom-right corner carrying the number of notes.
-4. **Press `R`** when you are done. The panel lists everything, grouped by file.
-5. **Copy as markdown** and paste it wherever the review is going.
+4. **Press `R`** when you are done. The panel lists the notes on this file, with
+   a tab for the notes on every file.
+5. **Press `c`** (or click **Copy**) and paste the markdown wherever the review is
+   going. `a` then `c` copies the notes on every file.
 
 Pressing `r` with nothing selected writes a **file-level** note: a comment about
 the document as a whole, with no line number. Those sort first within their file,
@@ -132,24 +134,39 @@ so it never sits on the slides or the presenter's notes. While the note form is
 open, every key you type goes into it rather than to the slides (`g`, Space and
 the arrows included).
 
-The popover has **Edit** and **Delete** buttons. Delete asks first — there is no
-undo anywhere in this feature.
+The popover has **Edit** and **Delete** buttons. Delete asks first, in the popover
+itself: the buttons change to **Really delete?** and **Cancel**. `Esc` or a click
+elsewhere backs out. There is no undo anywhere in this feature.
 
 Markers carry an id, so `#mbr-review-<id>` is an ordinary fragment link that
 scrolls to a note and focuses it. That is how the panel gets you there.
 
 ## The review panel
 
-`R` opens the list: every note in the store, grouped under a heading per file,
-in file-then-line order.
+`R` opens the list, with two tabs:
+
+- **This file** holds the notes on the page you are reading.
+- **All files** holds every note you have written, under a heading per file, in
+  file-then-line order.
+
+It opens on **This file**, or on **All files** when this file has no notes. `a`
+switches between them. On a page with no file of its own, such as a folder
+listing, there are no tabs and the list holds everything.
+
+The list, **Copy**, **Clear** and the markdown box all work on the notes in the
+tab you are looking at, so what you see is what you copy or delete.
 
 Activating a note on the page you are already reading **scrolls** to its marker;
 activating one on another page navigates there and lands on the marker. The
 same-file case deliberately does not reload — the panel is usually an overlay on
 the very document the note is about.
 
-`Copy as markdown` puts the whole review on the clipboard. The same text is also
-sitting in a read-only box in the panel, which is not decoration: the clipboard
+**Copy** puts the notes in the tab on the clipboard as markdown, and the panel
+says how many and from where. In **All files**, each file heading has a copy
+button of its own for just that file's notes.
+
+The same text is also in a read-only box behind **Show markdown** at the bottom of
+the panel, which is not decoration: the clipboard
 API is unavailable on a non-secure origin (`mbr -s --host 0.0.0.0` reached by IP,
 for instance), and a copy button that silently did nothing there would lose the
 entire review. A failed copy expands that box and selects it, so `⌘/Ctrl+C`
@@ -157,9 +174,9 @@ finishes the job.
 
 ### Clearing a review
 
-`Clear all` in the panel header deletes **every note, in every file** — not just
-the ones on screen, and not just the current file. It asks first, naming the
-count, and `Esc` or `Cancel` backs out.
+**Clear** in the panel header deletes the notes in the tab you are looking at: this
+file's, or all of them. It asks first, naming how many notes and which files, and
+`Esc` or **Cancel** backs out.
 
 There is no undo, and the notes exist only in this browser, so copy the review
 out before clearing if it is worth anything. mbr deliberately does not copy it
@@ -169,6 +186,26 @@ make clearing fail on the non-secure origins where the clipboard API is absent.
 The button is hidden entirely when there is nothing to clear, and when the store
 was written by a newer version of mbr than the one you are running (see
 [Where notes live](#where-notes-live)).
+
+### Notes on files that no longer exist
+
+Notes outlive the files they are about: a file is deleted, or renamed outside mbr,
+and its notes stay in the list. When the panel opens, it asks the server about each
+file that has notes. If some are gone, a dot appears on the **All files** tab, and
+that tab says how many notes are on missing files, marks those files **file not
+found**, and offers **Delete…**. It lists the files before deleting anything, and
+checks them again when you confirm.
+
+mbr never deletes these notes by itself, because a branch switch or an unmounted
+disk also makes files look gone. It counts a file as missing only when the server
+says it isn't there. A server that can't be reached, or a note iCloud is still
+downloading, is not missing. Two cases are never offered: files in hidden folders,
+which mbr doesn't serve whether they exist or not, and a deleted `index.md` whose
+folder is still there, because the folder's own page answers in its place. Delete
+those notes one at a time with `d`.
+
+The iOS app doesn't offer this for a single file opened on its own, since it can't
+see whether the other files are still there.
 
 ### Keyboard
 
@@ -180,21 +217,22 @@ was written by a newer version of mbr than the one you are running (see
 | `Enter` | Open the focused note |
 | `e` | Edit the focused note |
 | `d` | Delete the focused note — press `d` again to confirm |
-| `c` | Copy the whole review as markdown |
+| `a` | Switch between **This file** and **All files** |
+| `c` | Copy the notes in the tab as markdown |
 | `Ctrl+d` / `Ctrl+u` | Scroll the list half a page |
 | `Ctrl+f` / `Ctrl+b` | Scroll the list a full page |
-| `Esc` | Back out of a clear-all confirmation, then close the edit form, then the panel |
+| `Esc` | Close the edit form, or back out of a delete, then close the panel |
 
-There is deliberately **no shortcut for `Clear all`**. Every other key here
-affects one note, which a second `r` can replace; that one destroys the whole
-review, and a key within reach of a typo is the wrong affordance for it.
+There is deliberately **no shortcut for Clear**. `d` deletes one note, which a
+second `r` can replace; Clear can delete the whole review, and a key within reach
+of a typo is the wrong affordance for it.
 
 `d` arms and a second `d` fires, rather than a modal confirmation: a note deleted
 on one keypress is one fat finger away from a comment you cannot get back. Moving
 off the row disarms it.
 
 Bare letters yield to whatever you are typing in. While the form is open, or the
-focus is in a text field, `e`, `d` and `c` are literal characters and the panel
+focus is in a text field, `a`, `e`, `d` and `c` are literal characters and the panel
 does not claim them.
 
 ## Where notes live
@@ -337,7 +375,7 @@ entirely, so the pages you publish carry none of its weight.
 
 ## Cost when you do not use it
 
-Nearly nothing. The panel and the form are a separate ~15 kB (gzipped) bundle
+Nearly nothing. The panel and the form are a separate ~19 kB (gzipped) bundle
 that is fetched the first time you write a note or open the list, and never
 before. The main bundle carries only the two shortcuts, the selection watcher and
 the marker layer, and the marker layer does no work at all on a page with no
