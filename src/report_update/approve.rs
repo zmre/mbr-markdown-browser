@@ -252,7 +252,8 @@ mod tests {
         for kept in before.lines() {
             assert!(after.contains(kept), "lost {kept:?}");
         }
-        assert_eq!(after.matches("/books\"").count(), 1, "{after}");
+        let (_, approved) = read_table(&after).unwrap();
+        assert_eq!(approved.len(), 1, "{after}");
         assert_eq!(approvals.setting(), Setting::Off);
         // Another launch reads it back; this one kept nothing in memory.
         assert!(approvals.session.lock().is_empty());

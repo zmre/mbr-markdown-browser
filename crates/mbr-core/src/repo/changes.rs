@@ -250,7 +250,7 @@ mod tests {
     use crate::backlinks::{BacklinkIndexConfig, apply_file_changes, populate_inbound_index};
     use crate::link_index::InboundIndex;
     use crate::outside_link::OutsideLinkContext;
-    use crate::vault::{Availability, Entry, LocalVault, MemVault, MountPolicy, VaultError};
+    use crate::vault::{Availability, Entry, LocalVault, MemVault, VaultError};
     use tempfile::TempDir;
 
     use ChangeEventType::{Created, Deleted, Modified};
@@ -500,7 +500,7 @@ mod tests {
         std::os::unix::fs::symlink(&target, root.join("link")).unwrap();
         let repo = repo_over(Arc::new(LocalVault::with_mounts(
             &root,
-            MountPolicy::default(),
+            crate::vault::MountPolicy::default(),
         )));
         assert_eq!(indexed_urls(&repo), ["/a/", "/link/one/"]);
 
