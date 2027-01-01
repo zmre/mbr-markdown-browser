@@ -710,7 +710,7 @@ jobs:
       # list, over a base tag of its choosing (it once picked one far back in
       # history and listed PRs from many releases).
       - name: Create GitHub Release
-        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
+        uses: softprops/action-gh-release@4b16ca36ffa01f3b44351ceb81325d21f48602d5 # v3.1.1
         with:
           name: v${{ needs.validate-version.outputs.version }}
           tag_name: ${{ github.event_name == 'push' && github.ref_name || format('v{0}', needs.validate-version.outputs.version) }}
