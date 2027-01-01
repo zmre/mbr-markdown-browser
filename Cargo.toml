@@ -196,7 +196,7 @@ webkit2gtk = "3.0.0"
 # settings and completion handler, and the user's locale for the default
 # paper. Both already in the tree at these versions via wry.
 webview2-com = "0.39.1"
-windows = { version = "0.62.2", default-features = false }
+windows = { version = "0.101.0", default-features = false }
 windows-sys = "0.61.2"
 # Embedding contract: moves with tao above (a host's event loop is passed in).
 wry = { version = "0.58", features = ["devtools"] }
